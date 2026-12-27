@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zycord software demo (not an exchange)</title>
+  <meta name="description" content="A software demo that runs in your browser with made-up tokens. Not an exchange. No real money.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 10h14L9 22h14' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+  <script src="build/boot.js"></script>
+  <script src="build/wasm_exec.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div class="devbar" role="note">
+    <strong>Software demo. Not an exchange. No real money.</strong> It runs only in your browser, with made-up tokens, prices and traders. Never enter a real wallet key. Reloading starts again.
+  </div>
+  <header class="top">
+    <a class="brand" href="#/start" aria-label="Zycord software demo, home">
+      <span class="logo" aria-hidden="true">Z</span>
+      <span class="brand-name">Zycord <span>Software demo</span></span>
+    </a>
+    <span class="pill net" id="net">…</span>
+    <div class="top-right">
+      <button class="chip" id="keyChip" type="button" hidden></button>
+      <button class="btn btn-ghost" id="walletBtn" type="button">Connect wallet</button>
+    </div>
+  </header>
+  <div id="pausedAlert" class="margin-alert" role="alert" hidden></div>
+  <div id="guardAlert" class="margin-alert" role="alert" hidden></div>
+  <div id="marginAlert" class="margin-alert" role="alert" hidden></div>
+  <div class="shell">
+    <nav class="side" aria-label="Main">
+      <a href="#/start" data-route="start"><svg viewBox="0 0 24 24"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"/></svg>Get started</a>
+      <a href="#/trade" data-route="trade"><svg viewBox="0 0 24 24"><path d="M4 18l5-6 4 3 7-9" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Trade</a>
+      <a href="#/futures" data-route="futures" id="futuresLink" hidden><svg viewBox="0 0 24 24"><path d="M7 4v16M7 8h0M17 4v16M4 8h6v7H4zM14 6h6v9h-6z" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Futures</a>
+      <a href="#/wallet" data-route="wallet"><svg viewBox="0 0 24 24"><path d="M3 7h18v12H3zM3 7l3-4h12l3 4M16 13h2" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Wallet</a>
+      <a href="#/funds" data-route="funds"><svg viewBox="0 0 24 24"><path d="M7 20V5M3 9l4-4 4 4M17 4v15M13 15l4 4 4-4" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Deposit &amp; withdraw</a>
+      <a href="#/safety" data-route="safety"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Account safety</a>
+      <a href="#/escape" data-route="escape"><svg viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Leaving on your own</a>
+      <a href="#/fees" data-route="fees"><svg viewBox="0 0 24 24"><path d="M5 19L19 5M7 9a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z" fill="none" stroke-width="2" stroke-linecap="round"/></svg>Fees</a>
+      <a href="#/status" data-route="status"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Demo status</a>
+      <div class="side-foot" id="sideFoot"></div>
+    </nav>
+    <main id="view" tabindex="-1"><div class="loading">Loading…</div></main>
+  </div>
+  <div id="modal" class="modal-wrap" hidden></div>
+  <div id="toasts" aria-live="polite"></div>
+</body>
+</html>
