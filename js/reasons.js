@@ -1,6 +1,6 @@
 // The operator's reasons, written for programs and logs, in a trader's words. One this file does
 // not know is shown as it came.
-const KNOWN = [
+export const KNOWN = [
   [/^no (resting|waiting) order /, "it is no longer in the book: it has traded or was cancelled"],
   [/^account \d+ cannot cover its resting (buy|sell) orders/, (m) => `you do not have enough ${m[1] === "buy" ? "tUSD" : "ZCD"} for it, counting your other ${m[1]} orders in the book`],
   [/^account \d+ cannot cover its resting futures orders/, "you do not have enough free tUSD for it, counting your open positions and your other orders in the book"],
@@ -27,6 +27,7 @@ const KNOWN = [
   [/^account \d+ can close \d+ contracts of market \d+ this way/, "it is for more than your open position. Your position may have changed: look at it and try again"],
   [/^it is post-only and would trade at once$/, "it would match an order in the book right now, and you asked it to only wait. Choose a price further from the other side, or untick that"],
   [/^its position is closed$/, "the position it was for is closed"],
+  [/^the order it was for is gone$/, "the order it came with is no longer in the book, and there is no position it could close"],
   [/^its trigger was reached, and nothing more was in the book for it$/, "its price was reached, and nobody took the rest at your worst price"],
   [/^the exchange is paused by its risk council until ([^;]+);/, (m) => `the risk council has paused the exchange until ${m[1]}. You can still cancel orders, and your funds stay yours`],
   [/^the price \d+ is more than (\S+)% worse than the market price \d+$/, (m) => `its price is more than ${m[1]}% worse for you than the market price. The exchange takes no such orders, so that nobody can give your money away with a stolen trading key. Choose a price nearer to the market`],

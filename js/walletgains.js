@@ -1,6 +1,7 @@
 // The wallet page's second half: open positions, profit and loss, the account's trades, and the file with all of it
 // for a chosen period.
 import * as fmt from "./format.js";
+import { paidInAll } from "./funding.js";
 import { movements } from "./holdings.js";
 import { dateText, movesSheet, period, trade, tradesSheet } from "./report.js";
 import { workbook } from "./xlsx.js";
@@ -38,16 +39,19 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
   function gainsCard() {
     const p = pnl();
     const open = (futures.positionsNow() || []).filter((x) => x.entry).reduce((t, x) => t + BigInt(x.pnl), 0n);
+    const index = (m) => futures.marketsNow()?.find((x) => x.id === m)?.fund ?? null;
+    const funding = p ? -paidInAll(p, index) : null; // above 0: received
     const b = bought(), zcd = S.cfg.assets.base.symbol;
     const tile = (id, label, v, sub) => h("div", { class: "tile", id }, h("div", { class: "label" }, label), h("div", { class: `value ${v === null ? "" : tone(v)}` }, v === null ? "–" : signed(v)), h("div", { class: "sub" }, sub));
     return h("div", { class: "card mt", id: "gains" }, h("h2", {}, "Profit and loss"),
-      h("div", { class: "grid g4" },
-        tile("gain-all", "All together", p ? open + BigInt(p.gain) + (b?.gain ?? 0n) : null, "open and closed"),
+      h("div", { class: "grid tiles" },
+        tile("gain-all", "All together", p ? open + BigInt(p.gain) + (b?.gain ?? 0n) + funding : null, "open and closed"),
         markets().length ? tile("gain-open", "Open positions", open, "futures, at the price now") : null,
         tile("gain-closed", "Closed trades", p ? BigInt(p.gain) : null, "after fees"),
+        markets().length ? tile("gain-funding", "Funding", funding, "of all your futures positions") : null,
         tile("gain-coins", `${zcd} bought here`, b ? b.gain : p ? 0n : null, b ? `${fmt.fromUnits(b.qty, b.dec)} ${zcd}, bought at ${tusd(b.price)} on average` : "none held now")),
       h("p", { class: "hint" }, `${zcd} that you deposited has no purchase price here, so it counts only in your total worth. What is still open does not include the fee you paid to open it; that comes off when it closes.`,
-        markets().length ? " Funding payments of futures are not included." : "",
+        markets().length ? " Funding is what longs and shorts pay each other; above zero you received it." : "",
         p?.since ? ` Trades are counted from ${fmt.when(p.since)}.` : ""));
   }
 
@@ -118,7 +122,7 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
   function downloadCard() {
     const now = new Date(), y = now.getFullYear(), m = now.getMonth();
     const quick = [["This month", new Date(y, m, 1), now], ["Last month", new Date(y, m - 1, 1), new Date(y, m, 0)], ["This year", new Date(y, 0, 1), now], ["Last year", new Date(y - 1, 0, 1), new Date(y - 1, 11, 31)]];
-    const date = (id, label) => h("label", { class: "field" }, h("span", {}, label), h("input", { type: "date", id: `dl-${id}`, value: V[id], max: dateText(now), onchange: (e) => { V[id] = e.target.value; } }));
+    const date = (id, label) => h("label", { class: "field" }, h("span", { "data-say": id === "to" ? "To this date" : null }, label), h("input", { type: "date", id: `dl-${id}`, value: V[id], max: dateText(now), onchange: (e) => { V[id] = e.target.value; } }));
     const what = h("select", { id: "dl-what", onchange: () => { V.what = what.value; delete what.dataset.open; }, onmousedown: () => { what.dataset.open = "1"; }, onblur: () => { delete what.dataset.open; } },
       [["both", "Trades, deposits and withdrawals"], ["trades", "Trades only"], ["moves", "Deposits and withdrawals only"]].map(([v, t]) => h("option", { value: v, selected: v === V.what }, t)));
     return h("div", { class: "card mt", id: "download" }, h("h2", {}, "Download your history"),

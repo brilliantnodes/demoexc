@@ -3,6 +3,7 @@
 // (specs/operator-v0.8.md). This puts the two together.
 
 const KEEP = 50;
+const PARTS = 10; // finished ones of advanced orders (runner.js): one of those sends up to 120
 const SKEW = 60; // seconds this page's clock may be off before it signs with the operator's
 
 // adopt adds the waiting orders this browser does not know to `orders`, in the order they were
@@ -36,9 +37,12 @@ const same = (o, w) => o.side === w.side && o.price === w.limit && o.qty === w.q
 
 // keep is what the browser stores: the last orders, and every older one that may still trade.
 export function keep(orders) {
+  const parts = orders.filter((o) => o.by && !waits(o)), drop = new Set(parts.slice(0, -PARTS));
+  orders = orders.filter((o) => !drop.has(o));
   const from = orders.length - KEEP;
-  return orders.filter((o, i) => i >= from || (o.ok && o.rested && !o.cancelled && !o.final && (!o.book || o.book.state === "resting" || o.book.state === "held")));
+  return orders.filter((o, i) => i >= from || waits(o));
 }
+const waits = (o) => o.ok && o.rested && !o.cancelled && !o.final && (!o.book || o.book.state === "resting" || o.book.state === "held");
 
 // ask fetches the list. sign(time) gives the signature, send(body) the operator's answer, `time`
 // is this device's clock in Unix seconds. A clock that is off is corrected once with the operator's.

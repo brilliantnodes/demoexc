@@ -55,7 +55,17 @@ export async function signCancel(key, chainId, vault, c) {
   return call(s.signCancel, key, chainId, vault, JSON.stringify(c));
 }
 
+export async function signReferral(key, chainId, vault, r) {
+  const s = await loadSigner();
+  return call(s.signReferral, key, chainId, vault, JSON.stringify(r));
+}
+
 export async function signWaiting(key, chainId, vault, r) {
   const s = await loadSigner();
   return call(s.signWaiting, key, chainId, vault, JSON.stringify(r));
+}
+
+export async function signCancelAll(key, chainId, vault, r) {
+  const s = await loadSigner();
+  return call(s.signCancelAll, key, chainId, vault, JSON.stringify(r));
 }

@@ -1,0 +1,40 @@
+/* The dark colours. js/early.js puts data-theme on the page: what the reader chose, or what their device uses. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1220;
+  --card: #181c2d;
+  --ink: #e8eaf4;
+  --ink-2: #b9bed3;
+  --ink-3: #8e95b0;
+  --line: #2b3047;
+  --accent: #9a95ff;
+  --accent-2: #262a4d;
+  --buy: #3ecf97;
+  --buy-2: #143529;
+  --sell: #ff7486;
+  --sell-2: #3d1c26;
+  --warn: #f0b24b;
+  --warn-2: #38290f;
+  --ok: #3ecf97;
+  --field: #1f2438;
+  --soft: #1f2438;
+  --sunk: #12162a;
+  --hover: #232941;
+  --on: #333a5a;
+  --edge: #4a5173;
+  --line-2: #242940;
+  --press: #3a4070;
+  --press-2: #544fae;
+  --glow: rgba(154, 149, 255, .22);
+  --info-ink: #cfcdff;
+  --warn-ink: #ffd998;
+  --bad-ink: #ffc0c9;
+  --ok-ink: #a5ecd0;
+  --draft: #2d2411;
+  --draft-2: #352b16;
+  --still: #59607e;
+  --amount: #3b4262;
+  --night: #2a2f49;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 20px rgba(0, 0, 0, .25);
+}
+:root[data-theme="dark"] select.coin { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23b9bed3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }

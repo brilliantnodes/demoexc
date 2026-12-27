@@ -7,10 +7,15 @@ import { ZcdWallet, SandboxWallet, sleep } from "./wallet.js";
 import { render as renderMarkdown } from "./markdown.js";
 import { applyReceipts } from "./receipts.js";
 import { applyStates, describe, waiting as waitingOrders } from "./orders.js";
+import { advanced as advancedOrders } from "./advanced.js";
+import { runner } from "./runner.js";
+import { TRAIL } from "./programs.js";
 import { adopt, ask as askWaiting, keep } from "./elsewhere.js";
 import { covers, left, marketOrder, needs, replacement, worse } from "./ticket.js";
 import { ownInTheWay } from "./ownorder.js";
 import { AMOUNT_STEP, stepper } from "./stepper.js";
+import { cancelAll, inParts } from "./bulk.js";
+import { mostLots, share, sizeBar } from "./sizebar.js";
 import { kindOf, LOSS } from "./stops.js";
 import { marketChart } from "./chart.js";
 import { words } from "./reasons.js";
@@ -18,7 +23,14 @@ import { live as liveFeed } from "./feed.js";
 import { contracts, futuresPage } from "./futures.js";
 import { words as guardWords } from "./guard.js";
 import { ask as askNotices, BELOW, FINE, look, RISK, WARN, words as warningWords } from "./warnings.js";
+import { alerts as makeAlerts } from "./alerts.js";
+import { settings, settingsDialog } from "./settings.js";
+import { translation } from "./lang.js";
+import { group, grouper } from "./grouping.js";
+import { marketInfo } from "./markets.js";
 import { walletPage } from "./walletpage.js";
+import { referralsPart } from "./referrals.js";
+import { subAccounts } from "./subaccounts.js";
 import { applyWithdrawals, describe as describeWithdrawal, isFinal, record as withdrawalRecord } from "./withdrawals.js";
 
 // ---------------------------------------------------------------- tiny DOM helper
@@ -59,9 +71,14 @@ const S = {
   moves: null, // deposits and withdrawals the server read from the vault
 };
 
+let asking = 0; // requests without an answer yet
 const api = async (path, opts = {}) => {
-  const resp = await fetch(path, opts);
-  const out = await resp.json().catch(() => ({}));
+  let resp, out;
+  asking++;
+  try {
+    resp = await fetch(path, opts);
+    out = await resp.json().catch(() => ({}));
+  } finally { asking--; }
   if (!resp.ok && resp.status !== 422) throw new Error(out.error || out.reason || `${path}: ${resp.status}`);
   return out;
 };
@@ -109,14 +126,19 @@ function waiting(title, text) {
   return { ...m, say: (t) => { p.textContent = t; } };
 }
 
+const prefs = settings();
+const language = translation();
+language.use(prefs.get().lang);
+const alerts = makeAlerts({ prefs, name: () => document.title, say: language.say });
+
 // ---------------------------------------------------------------- trading key
 
 const validBox = (box) => ks.valid(box) || (sf.valid(box) && ks.valid({ ...box, v: 1 }));
 
-// openKey asks for what opens the stored trading key: the passcode, and the passkey (or the
-// recovery code) if the trader has turned the second factor on.
-function openKey({ title, text, confirm }) {
-  const two = sf.isProtected(S.box);
+// openKey asks for what opens a stored trading key, the one in use unless `box` is another account's:
+// the passcode, and the passkey (or the recovery code) if the trader has turned the second factor on.
+function openKey({ title, text, confirm, box = S.box }) {
+  const two = sf.isProtected(box);
   return new Promise((resolve, reject) => {
     let pass, code, codeField, other, err, btn;
     let recovery = false;
@@ -128,9 +150,9 @@ function openKey({ title, text, confirm }) {
       btn.disabled = true;
       btn.textContent = two && !recovery ? "Follow your device…" : "Opening…";
       try {
-        const secret = two ? await sf.openProtected(S.box, pass.value, recovery ? code.value : "") : await ks.open(S.box, pass.value);
+        const secret = two ? await sf.openProtected(box, pass.value, recovery ? code.value : "") : await ks.open(box, pass.value);
         const pub = await signer.publicKey(secret);
-        if (pub.x !== S.box.x || pub.y !== S.box.y) throw new Error("The stored key does not match its public key.");
+        if (pub.x !== box.x || pub.y !== box.y) throw new Error("The stored key does not match its public key.");
         const out = { secret, pass: pass.value };
         m.close();
         resolve(out);
@@ -173,8 +195,40 @@ async function unlockKey() {
 
 function keepBox(box) {
   ks.save(box);
+  accounts.keep(box);
   S.box = box;
   draw();
+}
+
+const unlocked = new Map(); // the keys of accounts that were in use and unlocked, memory only
+
+// useAccount changes to another account of this browser. It waits until nothing asked for the old one is still on
+// its way, so that no answer is taken for the new one's.
+async function useAccount(box) {
+  while (ticking || asking) await new Promise((r) => setTimeout(r, 30));
+  ticking = true;
+  const waits = run.running().length > 0;
+  try {
+    if (S.key) unlocked.set(S.box.x, S.key);
+    ks.save(box);
+    S.box = box;
+    S.key = unlocked.get(box.x) || null;
+    S.account = null;
+    S.pnl = null;
+    listedAt = noticesAt = pnlAt = 0;
+    futures.forget();
+    await Promise.all([refreshAccount(), futures.refresh(), refreshPnl()]);
+  } finally { ticking = false; }
+  draw();
+  toast(`You now use ${accounts.label()}.`, "ok");
+  if (waits) toast("The orders at work in the other account wait until you open it again.");
+}
+
+function lockKeys() {
+  S.key = null;
+  unlocked.clear();
+  draw();
+  toast("Trading key locked.");
 }
 
 // addPasskey turns the second factor on: a passkey, then a recovery code. Nothing is stored until
@@ -239,10 +293,9 @@ function createKey() {
     try {
       const k = await signer.generate();
       const box = await ks.seal(k.key, { x: k.x, y: k.y }, p1.value, S.cfg.vault);
-      ks.save(box);
-      S.box = box;
       S.key = k.key;
       m.close();
+      keepBox(box);
       toast("Trading key created. Download a backup and add a passkey from Account safety.", "ok");
       refreshAccount();
       draw();
@@ -280,24 +333,25 @@ function restoreKey() {
     try {
       const box = JSON.parse(await file.files[0].text());
       if (!validBox(box)) throw new Error("This is not a Zycord trading key backup.");
-      ks.save(box);
-      S.box = box;
-      S.key = null;
+      if (box.vault !== S.cfg.vault) throw new Error("This backup is for another vault. It opens no account here.");
       m.close();
+      accounts.keep(box);
+      unlocked.delete(box.x); // the backup may have another passcode
+      if (S.box?.x === box.x) S.key = null;
+      if (S.box) await useAccount(box);
+      else { keepBox(box); refreshAccount().then(() => draw()); }
       toast("Backup restored. Unlock it to trade.", "ok");
-      refreshAccount();
-      draw();
     } catch (e) { err.textContent = e.message; }
   });
 }
 
-function downloadBackup() {
-  const blob = new Blob([JSON.stringify(S.box, null, 2)], { type: "application/json" });
-  const a = h("a", { href: URL.createObjectURL(blob), download: `zycord-trading-key-${S.box.x.slice(2, 10)}.json` });
+function downloadBackup(box = S.box) {
+  const blob = new Blob([JSON.stringify(box, null, 2)], { type: "application/json" });
+  const a = h("a", { href: URL.createObjectURL(blob), download: `zycord-trading-key-${box.x.slice(2, 10)}.json` });
   document.body.append(a);
   a.click();
   a.remove();
-  toast(sf.isProtected(S.box) ? "Backup downloaded. It opens with your passcode and your passkey or recovery code." : "Backup downloaded. It is encrypted with your passcode; keep both safe.");
+  toast(sf.isProtected(box) ? "Backup downloaded. It opens with your passcode and your passkey or recovery code." : "Backup downloaded. It is encrypted with your passcode; keep both safe.");
 }
 
 // ---------------------------------------------------------------- owner wallet actions
@@ -394,7 +448,7 @@ function redraw(id, card) {
 }
 
 // refreshMarket reads the book of the page that shows one.
-const refreshMarket = () => (S.route === "trade" ? refreshBook() : S.route === "futures" ? futures.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : null]) : null);
+const refreshMarket = () => (S.route === "accounts" ? accounts.refresh() : S.route === "trade" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : null]) : null);
 
 // refreshMoves reads the account's deposits and withdrawals, for the pages that list them.
 const showsMoves = () => S.route === "wallet" || S.route === "funds";
@@ -405,6 +459,15 @@ async function refreshMoves() {
     const out = await api(`api/moves?x=${S.box.x}&y=${S.box.y}`);
     if (out.found) S.moves = { ...out, index };
   } catch { /* keep the last list */ }
+}
+
+// refreshPnl reads what the account traded and paid as funding, for the chart, the positions and the wallet page.
+let pnlAt = 0;
+async function refreshPnl() {
+  if (!S.box || !S.account?.found || Date.now() - pnlAt < 8000) return;
+  pnlAt = Date.now();
+  const { index } = S.account;
+  try { S.pnl = { ...await api(`api/pnl?x=${S.box.x}&y=${S.box.y}`), index }; } catch { /* keep the last */ }
 }
 
 // refreshVoided asks the operator which accepted orders and withdrawals it has voided or filled
@@ -438,15 +501,17 @@ async function refreshWaiting() {
   const seqs = S.account?.found ? waitingOrders(loadOrders()).map((o) => o.seq) : [];
   if (!seqs.length) return;
   const settled = S.status?.batch; // read before the question: what it covers cannot change any more
-  let states;
-  try { states = await api(`api/op/v1/orders?seq=${seqs.join(",")}`); } catch { return; /* asked again at the next tick */ }
+  const states = [];
+  try { for (let i = 0; i < seqs.length; i += 100) states.push(...await api(`api/op/v1/orders?seq=${seqs.slice(i, i + 100).join(",")}`)); } catch { return; /* asked again at the next tick */ }
   const orders = loadOrders();
   const news = applyStates(orders, states, seqs, settled);
   saveOrders(orders);
   for (const { o, good } of news.slice(-3)) {
     const u = unit(o);
     const { result, note } = describe(o, u.amt, u.sym);
-    toast(`Your order to ${o.side === 1 ? "buy" : "sell"} ${u.amt(o.qty)} ${u.sym}: ${note || result}`, good ? "ok" : "bad");
+    const text = `Your order to ${o.side === 1 ? "buy" : "sell"} ${u.amt(o.qty)} ${u.sym}: ${note || result}`;
+    toast(text, good ? "ok" : "bad");
+    alerts.tell(good ? "good" : "bad", text);
   }
 }
 
@@ -491,14 +556,18 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
-    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), showsMoves() ? refreshMarket() : null]);
+    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), showsMoves() || S.route === "fees" || S.route === "accounts" ? refreshMarket() : null]);
     await refreshElsewhere();
     await refreshNotices();
     await refreshVoided();
+    await run.step().catch(() => {}); // a browser that keeps nothing
     await refreshWaiting();
     renderChrome();
     if (!document.querySelector(".modal-wrap:not([hidden])") && !document.activeElement?.matches("input, select[data-open]")) draw(true);
-    else if (S.route === "trade" || S.route === "futures") S.refreshTicket?.(); // typing: keep the form, but not old prices
+    else if (S.route === "trade" || S.route === "futures") { // typing: keep the form, but not old prices
+      S.refreshTicket?.();
+      redraw("programs", programs);
+    }
   } finally { ticking = false; }
 }
 
@@ -514,8 +583,8 @@ function renderWarning() {
   const now = m ? look(m, warned.seen) : { level: FINE, seen: warned.seen };
   warned.seen = now.seen;
   const w = now.level === FINE ? null : warningWords(now.level, m, (v) => tusd((v / 10000n) * 10000n));
-  if (now.news) toast(`${w.title}.`, "bad");
-  const text = w ? `${w.title} ${w.have} ${w.act}` : "";
+  if (now.news) { toast(`${w.title}.`, "bad"); alerts.tell("bad", `${w.title}. ${w.act}`); }
+  const text = w ? `${w.title}. ${w.have} ${w.act}` : "";
   const paused = S.status?.paused || 0;
   const pb = $("pausedAlert");
   if (pb.dataset.until !== String(paused)) {
@@ -571,9 +640,9 @@ function renderChrome() {
   const chip = $("keyChip");
   chip.hidden = !S.box;
   if (S.box) {
-    const acct = S.account?.found ? `Account #${S.account.index}` : S.account?.error ? "Account not read yet" : "Not registered";
+    const acct = S.account?.found ? accounts.label() : S.account?.error ? "Account not read yet" : "Not registered";
     chip.replaceChildren(S.key ? `🔓 ${acct}` : `🔒 ${acct} · unlock`);
-    chip.onclick = () => (S.key ? (location.hash = "#/safety") : unlockKey().catch(() => {}));
+    chip.onclick = () => (S.key ? (location.hash = "#/accounts") : unlockKey().catch(() => {}));
   }
   const st = S.status;
   $("sideFoot").replaceChildren(
@@ -606,6 +675,7 @@ views.start = () => {
   return h("div", {},
     h("h1", {}, "Zycord software demo"),
     h("p", { class: "lead" }, "Try the software of a trading page with made-up tokens. This is not an exchange: nobody runs a market here, the other traders are simulated, and nothing you do leaves your browser."),
+    referrals.reminder(),
     h("div", { class: "steps" },
       step(1, "Connect your wallet", live() ? "Your Zycord wallet (zcd ui) owns your account. Withdrawals and exits are paid to it, and only it can ask for an exit." : "In this demo, the page plays your wallet. It starts with 1,000 test ZCD and 25,000 test tUSD.",
         live() && !S.wallet.connected ? h("button", { class: "btn", type: "button", onclick: connectWallet }, "Connect wallet") : null),
@@ -664,25 +734,38 @@ function balanceCards() {
 
 // ---------------------------------------------------------------- trade
 
-const ordersKey = () => `zycord.orders.${S.cfg.vault}.${S.account?.index}`;
-const loadOrders = () => { try { return JSON.parse(localStorage.getItem(ordersKey()) || "[]"); } catch { return []; } };
+const ordersKey = (acct = S.account?.index) => `zycord.orders.${S.cfg.vault}.${acct}`;
+const loadOrders = (acct) => { try { return JSON.parse(localStorage.getItem(ordersKey(acct)) || "[]"); } catch { return []; } };
 const lots = (q) => zcd(fmt.lotsToDrops(q, A()));
 // unit says how an order's amounts and prices read: ZCD, or the futures market it names (o.fut).
 const SPOT = { sym: "ZCD", amt: lots, price: (raw) => fmt.rawToPrice(raw, A()), parseAmt: (t) => fmt.lotsFromText(t, A()), parsePrice: (t) => fmt.priceToRaw(t, A()),
   badAmount: () => badAmount(), badPrice: () => badPrice(), priceSteps: () => priceSteps(() => "")(), amtSteps: () => zcdSteps() };
 const unit = (o) => { const m = o.fut && S.cfg.futures.find((x) => x.id === o.fut); return m ? contracts(m) : SPOT; };
-const saveOrders = (o) => localStorage.setItem(ordersKey(), JSON.stringify(keep(o)));
+const saveOrders = (o, acct) => localStorage.setItem(ordersKey(acct), JSON.stringify(keep(o)));
 
-const withdrawalsKey = () => `zycord.withdrawals.${S.cfg.vault}.${S.account?.index}`;
-const loadWithdrawals = () => { try { return JSON.parse(localStorage.getItem(withdrawalsKey()) || "[]"); } catch { return []; } };
-const saveWithdrawals = (w) => localStorage.setItem(withdrawalsKey(), JSON.stringify(w.slice(-50)));
+const withdrawalsKey = (acct = S.account?.index) => `zycord.withdrawals.${S.cfg.vault}.${acct}`;
+const loadWithdrawals = (acct) => { try { return JSON.parse(localStorage.getItem(withdrawalsKey(acct)) || "[]"); } catch { return []; } };
+const saveWithdrawals = (w, acct) => localStorage.setItem(withdrawalsKey(acct), JSON.stringify(w.slice(-50)));
 const withdrawn = (w) => [w.base ? `${zcd(w.base)} ZCD` : "", w.quote ? `${tusd(w.quote)} tUSD` : ""].filter(Boolean).join(" and ");
 
-const spotChart = marketChart({ h, api });
+const spotChart = marketChart({ h, api, prefs, vault: () => S.cfg.vault, mine });
+
+// mine is what the chart of a market shows of the trader's own: trades that are settled, waiting orders, a position.
+function mine(market) {
+  if (!S.account?.found) return { trades: [], lines: [] };
+  const trades = (S.pnl?.index === S.account.index ? S.pnl.trades : []).filter((t) => t.market === market && t.qty).map((t) => ({ time: t.time, buy: !!t.buy, qty: t.qty, price: t.quote / t.qty }));
+  const u = unit({ fut: market });
+  const orders = loadOrders().filter((o) => (o.fut || 0) === market && !o.market && describe(o, String).open).map((o) => (o.trig ?
+    { price: o.trig, text: `${!o.reduce ? "Stop order" : kindOf(o) === LOSS ? "Stop-loss" : "Take-profit"}, ${u.amt(o.qty)} ${u.sym}`, cls: "warn" } :
+    { price: o.price, text: `${o.side === 1 ? "Buy" : "Sell"} ${u.amt(o.qty)} ${u.sym}`, cls: o.side === 1 ? "buy" : "sell" }));
+  return { trades, lines: [...futures.lines(market), ...orders] };
+}
+const spotSteps = grouper(h, () => redraw("book", spotBook));
 function spotBook() {
   const book = S.book || { bids: [], asks: [] };
-  const asks = [...(book.asks || [])].slice(0, 8).reverse();
-  const bids = (book.bids || []).slice(0, 8);
+  const { step, el: steps } = spotSteps.of(0, (book.asks?.[0] || book.bids?.[0])?.price, (n) => fmt.rawToPrice(n, A()));
+  const asks = group(book.asks || [], step, true).slice(0, 8).reverse();
+  const bids = group(book.bids || [], step, false).slice(0, 8);
   const maxQ = Math.max(1, ...asks.map((l) => l.qty), ...bids.map((l) => l.qty));
   const row = (l, cls) => {
     const bar = h("div", { class: "bar" });
@@ -692,7 +775,7 @@ function spotBook() {
   };
   const bestAsk = book.asks?.[0]?.price, bestBid = book.bids?.[0]?.price;
   return h("div", { class: "card", id: "book" },
-    h("div", { class: "card-head" }, h("h2", {}, "Order book"), h("span", { class: "pill grey" }, "ZCD / tUSD")),
+    h("div", { class: "card-head" }, h("h2", {}, "Order book"), steps),
     h("div", { class: "book" },
       h("div", { class: "row head" }, h("span", {}, "Price (tUSD)"), h("span", {}, "Amount (ZCD)"), h("span", {}, "Total")),
       asks.length ? asks.map((l) => row(l, "ask")) : h("div", { class: "empty" }, "No one is selling yet"),
@@ -705,24 +788,58 @@ views.trade = () => h("div", {},
     h("h1", {}, "Trade ZCD"),
     h("p", { class: "lead" }, "Spot trading of ZCD against tUSD. Orders settle in the next proven batch."),
     needAccount(),
+    info.bar(0),
     spotChart.view(0, SPOT),
     h("div", { class: "trade-grid mt" }, spotBook(), orderForm(), h("div", { class: "stack" },
       h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your balances"), h("a", { href: "#/funds", class: "small" }, "Deposit")), balanceCards(),
         S.account?.lock?.own ? h("div", { class: "note warn mt" }, "Your account is locked: spot trading is off. Withdrawals and exits still work.") : null))),
+    programs(),
     h("div", { class: "mt" }, myOrders()));
 
-// placeOrder signs an order, sends it, and keeps its receipt in this browser.
-async function placeOrder({ side, limit, qty, rest, market, fut, trig, below, reduce, only }) {
+// signOrders signs orders: for each what the operator gets (body) and what this browser keeps of it (kept). `by` is the
+// advanced order it belongs to (runner.js).
+async function signOrders(list) {
   const key = await unlockKey();
   const acct = S.account.index;
-  const { id, epoch } = await api(`api/op/v1/nonce/${acct}`);
+  const { id, ids, epoch } = await api(`api/op/v1/nonce/${acct}${list.length > 1 ? `?ids=${list.length}` : ""}`);
+  if (list.length > 1 && !(ids?.length >= list.length)) throw new Error(`Your account has room for ${ids?.length || 0} more orders right now. Cancel some first.`);
+  const out = [];
+  for (const [i, x] of list.entries()) out.push(await signOrder(key, acct, x, list.length > 1 ? ids[i] : id, epoch));
+  return out;
+}
+async function signOrder(key, acct, { side, limit, qty, rest, market, fut, trig, below, reduce, only, by }, id, epoch) {
   const maxFee = Number(fut ? S.cfg.fees.tiers[0].perpTaker : S.cfg.maxFee);
   const o = { acct, market: fut || 0, side, limit: Number(limit), qty: Number(qty), maxFee, expiry: 0, rest, id, ...(trig ? { trig: Number(trig), below: !!below } : {}), ...(reduce ? { reduce: true } : {}) };
   // The epoch is signed too: after another operator took over, the orders from before are worth nothing.
   const { sig } = await signer.signOrder(key, S.cfg.chainId, S.cfg.vault, { ...o, epoch });
-  const rc = await post("api/op/v1/orders", { ...o, sig, ...(only ? { post: true } : {}) });
-  // refreshElsewhere may have listed it in the meantime.
-  saveOrders([...loadOrders().filter((x) => !(x.elsewhere && x.seq === rc.seq)), { ...rc, side, price: o.limit, qty: o.qty, at: Date.now(), ...(market ? { market } : {}), ...(fut ? { fut } : {}), ...(trig ? { trig: o.trig, below: o.below } : {}), ...(reduce ? { reduce: true } : {}) }]);
+  return { body: { ...o, sig, ...(only ? { post: true } : {}) },
+    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...(fut ? { fut } : {}), ...(trig ? { trig: o.trig, below: o.below } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}) } };
+}
+// keepReceipts puts sent orders into this browser's list. refreshElsewhere may have listed them in the meantime.
+// They belong to the account that signed them, also if another one is open by now.
+function keepReceipts(signed, rcs) {
+  const { acct } = signed[0].body;
+  saveOrders([...loadOrders(acct).filter((x) => !(x.elsewhere && rcs.some((rc) => rc.ok && x.seq === rc.seq))), ...signed.map(({ kept }, i) => ({ ...rcs[i], ...kept, at: Date.now() }))], acct);
+}
+async function sendOrder(signed) {
+  const rc = await post("api/op/v1/orders", signed.body);
+  keepReceipts([signed], [rc]);
+  return rc;
+}
+
+// placeMany sends limit orders in one request: { good, why } is how many the exchange took and why not the others.
+async function placeMany(list) {
+  const signed = await signOrders(list);
+  const rcs = await inParts(signed.map(({ body }) => ({ order: body })), (part) => post("api/op/v1/batch", part));
+  keepReceipts(signed, rcs);
+  const no = rcs.findIndex((rc) => !rc.ok);
+  return { good: rcs.filter((rc) => rc.ok).length, why: no < 0 ? "" : `${words(rcs[no].reason, signed[no].body)}.` };
+}
+
+// placeOrder signs an order, sends it, and keeps its receipt in this browser.
+async function placeOrder(x) {
+  const { side, qty, fut, trig } = x, [signed] = await signOrders([x]), o = signed.body;
+  const rc = await sendOrder(signed);
   if (!rc.ok) throw new Error(`Order refused: ${words(rc.reason, o)}.`);
   const filled = (rc.fills || []).reduce((s, f) => s + f.qty, 0);
   const did = side === 1 ? "Bought" : "Sold";
@@ -740,7 +857,7 @@ async function cancelOrder(o) {
   const c = { acct: S.account.index, seq: o.seq };
   const { sig } = await signer.signCancel(key, S.cfg.chainId, S.cfg.vault, c);
   const rc = await post("api/op/v1/cancels", { ...c, sig });
-  if (!rc.ok) throw new Error(`Cancel refused: ${words(rc.reason)}.`);
+  if (!rc.ok) throw Object.assign(new Error(`Cancel refused: ${words(rc.reason)}.`), { refused: true });
   const all = loadOrders();
   const x = all.find((y) => y.seq === o.seq);
   if (x) Object.assign(x, { cancelled: true, cancelSeq: rc.seq, cancelUndone: undefined });
@@ -796,10 +913,34 @@ function orderForm() {
     const now = buy ? { side: 1, lots: 1n, price: shown.total } : { side: 0, lots: shown.filled }; // it never waits in the book: only its own cost counts
     if (ready && shown.filled && !covers([], now, held(S.side), rates())) err.textContent = tooMuch(now, []);
   };
+  // most is the largest amount the balance pays for at `price`, or right now at the market, next to
+  // the trader's other orders on this side.
+  const most = (price) => {
+    const free = held(S.side), fut = buy && futures.money();
+    const have = fut?.open && fut.free < BigInt(free) ? fut.free : free; // positions need the rest as margin
+    const pays = (q) => {
+      if (price) return covers(others(), { side: S.side, lots: q, price }, have, rates());
+      const o = marketOrder(S.book, S.side, q);
+      return !!o && o.filled === q && covers(others(), buy ? { side: 1, lots: 1n, price: o.total } : { side: 0, lots: q }, have, rates());
+    };
+    const top = buy ? (price ? BigInt(have) / price : (S.book?.asks || []).reduce((t, l) => t + BigInt(l.qty), 0n)) : BigInt(have) / BigInt(A().spotLot);
+    return mostLots(top, (q) => q === 0n || pays(q));
+  };
+  let top = 0n; // the most, as last shown
+  const bar = sizeBar(h, "Size", (pct) => {
+    if (ready && !market && !price.value) { price.value = bestPrice().replace(/,/g, ""); update(); }
+    qty.value = top ? lots(share(top, pct)).replace(/,/g, "") : "";
+    update();
+  });
   const update = () => {
     const q = fmt.lotsFromText(qty.value, A());
     err.textContent = "";
     summary.replaceChildren();
+    if (ready) {
+      const raw = market ? 0n : fmt.priceToRaw(price.value, A());
+      top = market || raw || !buy ? most(raw || (market ? 0n : 1n)) : 0n;
+      bar.at(top, q || 0n);
+    }
     if (qty.value && q === null) err.textContent = badAmount();
     if (market) return updateMarket(q);
     const raw = fmt.priceToRaw(price.value, A());
@@ -834,15 +975,26 @@ function orderForm() {
     } catch (e) { toast(e.message, "bad"); }
   };
   const type = (t, label) => h("button", { type: "button", class: S.orderType === t ? "on" : "", onclick: () => { S.orderType = t; draw(); } }, label);
-  const form = h("div", { class: "card" },
-    h("div", { class: "seg", role: "tablist" },
+  const sides = h("div", { class: "seg", role: "tablist" },
       h("button", { type: "button", class: buy ? "on buy" : "", onclick: () => { S.side = 1; draw(); } }, "Buy ZCD"),
-      h("button", { type: "button", class: !buy ? "on sell" : "", onclick: () => { S.side = 0; draw(); } }, "Sell ZCD")),
-    h("div", { class: "seg", role: "tablist" }, type("limit", "Limit order"), type("market", "Market order")),
+      h("button", { type: "button", class: !buy ? "on sell" : "", onclick: () => { S.side = 0; draw(); } }, "Sell ZCD"));
+  const kinds = h("div", { class: "seg many", role: "tablist" }, type("limit", "Limit order"), type("market", "Market order"), type("more", "Advanced"));
+  if (S.orderType === "more") {
+    const { el, update: again } = advanced.form({ id: 0, u: SPOT, side: S.side, ready, book: () => S.book, mark: () => null, most, pos: 0n,
+      bad: ({ qty: q, price: p }) => (payable({ side: S.side, lots: q, price: p }) ? "" : tooMuch({ side: S.side, lots: q, price: p }, others())),
+      place: placeMany, done: () => { refreshBook().then(() => draw()); } });
+    S.refreshTicket = again;
+    setTimeout(again, 0);
+    return h("div", { class: "card", id: "ticket" }, sides, kinds, el);
+  }
+  const form = h("div", { class: "card", id: "ticket" },
+    sides,
+    kinds,
     market ? null : h("label", { class: "field" }, h("span", {}, "Price per ZCD"),
       h("div", { class: "input" }, price = h("input", { inputmode: "decimal", placeholder: "0", value: S.orderPrice, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"), stepper(h, price, "Price", "tUSD", priceSteps(bestPrice)))),
     h("label", { class: "field" }, h("span", {}, "Amount"),
       h("div", { class: "input" }, qty = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "qty", oninput: () => update() }), h("span", { class: "unit" }, "ZCD"), stepper(h, qty, "Amount", "ZCD", zcdSteps))),
+    bar.el,
     market ? h("p", { class: "hint" }, "Trades right away at the best prices in the book, up to 1% from the best one. What cannot trade within that is dropped.") : [
       h("label", { class: "check" }, rest = h("input", { type: "checkbox", checked: true, "data-keep": "rest", onchange: () => { if (!rest.checked) only.checked = false; } }),
         h("span", {}, "Keep what does not match right away in the book", h("br"), h("span", { class: "muted small" }, "Untick to fill now or not at all."))),
@@ -870,14 +1022,16 @@ function editOrder(o) {
     if (!o.fut && !payable({ side: o.side, lots: q, price: raw }, o)) { err.textContent = tooMuch({ side: o.side, lots: q, price: raw }, others(o)); return; }
     m.close();
     let gone = false;
+    const stops = futures.stopsFor(o); // those that wait for what it opens
     try {
       await cancelOrder(o);
       gone = true;
       const [st] = await api(`api/op/v1/orders?seq=${o.seq}`);
       if (!st) throw new Error("the operator did not say how much of it had traded.");
       const n = replacement(Number(q), before, o.qty - st.filled);
-      if (n) toast(`Order changed. ${await placeOrder({ side: o.side, limit: raw, qty: n, rest: true, fut: o.fut })}`, "ok");
+      if (n) toast(`Order changed. ${await placeOrder({ side: o.side, limit: raw, qty: n, rest: true, fut: o.fut, reduce: o.reduce })}`, "ok");
       else toast("The order traded before it could be changed, so there is no new order.", "ok");
+      await futures.keepStops(o, stops, before, n);
     } catch (e) {
       toast(gone ? `Your old order is cancelled, but there is no new one: ${e.message}` : `Your order was not changed. ${e.message}`, "bad");
     }
@@ -895,8 +1049,44 @@ function editOrder(o) {
       h("button", { class: "btn", type: "button", onclick: save }, "Change order")));
 }
 
+// cancelMany takes all waiting orders of one page out of the book, after asking. On the futures page the
+// stops that protect an open position stay, unless the trader wants them gone too.
+async function cancelMany(fut) {
+  const open = () => waitingOrders(loadOrders()).filter((o) => !!o.fut === fut && !o.cancelled && describe(o, String).open);
+  const protects = (o) => o.fut && o.trig && o.reduce && !!futures.positionsNow()?.some((p) => p.market === o.fut && p.pos > 0 === (o.side === 0));
+  try {
+    await unlockKey(); // the orders of the trader's other devices are only known after that
+    const list = open(), stops = list.filter(protects), works = run.list().filter((p) => !p.ended && !!p.fut === fut && p.kind !== TRAIL);
+    if (!list.length && !works.length) { toast("You have no orders waiting."); return; }
+    let too = null;
+    const n = list.length - stops.length, count = (k, what) => `${k} ${what}${k === 1 ? "" : "s"}`;
+    if (!(await ask("Cancel all your waiting orders?", [
+      !list.length ? null : h("p", {}, `This takes your ${fut ? "futures" : "ZCD"} orders out of the book: ${count(n, "order")}${stops.length ? `, and ${count(stops.length, "stop")} of open positions only if you say so` : ""}. What has traded already stays traded.`),
+      works.length ? h("p", {}, "Your orders over time and your chasing orders stop too.") : null,
+      stops.length ? h("label", { class: "check" }, too = h("input", { type: "checkbox", checked: n ? null : true }), h("span", {}, "Also cancel the stop-loss and take-profit of my open positions")) : null], { confirm: "Cancel them" }))) return;
+    for (const p of works) await run.stop(p.id);
+    const key = await unlockKey(), acct = S.account.index, sign = (f) => async (q) => (await f(key, S.cfg.chainId, S.cfg.vault, q)).sig;
+    const send = (path) => (body) => post(path, body);
+    let gone = [];
+    if (!fut || !stops.length || too.checked) {
+      const markets = fut ? [...new Set(list.map((o) => o.fut))] : [0];
+      for (const market of markets) gone.push(...await cancelAll({ acct, market, sign: sign(signer.signCancelAll), send: send("api/op/v1/cancels/all") }));
+    } else {
+      const mine = list.filter((o) => !protects(o)), parts = [];
+      for (const o of mine) parts.push({ cancel: { acct, seq: o.seq, sig: await sign(signer.signCancel)({ acct, seq: o.seq }) } });
+      const rs = await inParts(parts, send("api/op/v1/batch"));
+      gone = mine.filter((o, i) => rs[i].ok).map((o) => o.seq);
+    }
+    const all = loadOrders();
+    for (const o of all) if (gone.includes(o.seq) && list.some((x) => x.seq === o.seq)) Object.assign(o, { cancelled: true, cancelUndone: undefined });
+    saveOrders(all);
+    toast(!list.length ? "Stopped." : gone.length === 1 ? "One order cancelled." : `${gone.length} orders cancelled.`, "ok");
+    refreshMarket()?.then(() => draw());
+  } catch (e) { toast(e.message, "bad"); }
+}
+
 function myOrders(fut = false) {
-  const orders = S.account?.found ? loadOrders().filter((o) => !!o.fut === fut).reverse() : [];
+  const orders = S.account?.found ? loadOrders().filter((o) => !!o.fut === fut && (!o.by || describe(o, String).open)).reverse() : []; // the parts of an advanced order are counted on its own card
   const cancel = async (o) => {
     try {
       await cancelOrder(o);
@@ -904,17 +1094,18 @@ function myOrders(fut = false) {
       refreshMarket()?.then(() => draw());
     } catch (e) { toast(e.message, "bad"); }
   };
-  return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, fut ? "Your futures orders" : "Your orders")),
+  return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, fut ? "Your futures orders" : "Your orders"),
+      orders.some((o) => describe(o, String).open) || run.list().some((p) => !p.ended && !!p.fut === fut && p.kind !== TRAIL) ? h("button", { class: "btn-link small", type: "button", onclick: () => cancelMany(fut) }, "Cancel all") : null),
     orders.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Side"), h("th", { class: "num" }, "Price"), h("th", { class: "num" }, "Amount"), h("th", {}, "Result"), h("th", {})),
       orders.map((o) => ({ o, u: unit(o), ...describe(o, unit(o).amt, unit(o).sym) })).filter((x, i) => i < 10 || x.open || x.note).flatMap(({ o, u, result, note, open, batch }) => {
         return [h("tr", {},
           h("td", {}, h("span", { class: `tag ${o.side === 1 ? "buy" : "sell"}` }, o.side === 1 ? "Buy" : "Sell"),
-            o.trig && o.reduce ? h("div", { class: "muted small" }, kindOf(o) === LOSS ? "Stop-loss" : "Take-profit") : null),
+            o.trig ? h("div", { class: "muted small" }, !o.reduce ? "Stop order" : kindOf(o) === LOSS ? (o.by ? "Trailing stop" : "Stop-loss") : "Take-profit") : o.by ? h("div", { class: "muted small" }, "Chase") : o.reduce && !o.market ? h("div", { class: "muted small" }, "Reduce only") : null),
           h("td", { class: "num" }, o.market ? h("div", {}, "Market") : o.trig ? h("div", {}, `${o.below ? "at or below" : "at or above"} ${u.price(o.trig)}`) : null,
             h("div", { class: o.market || o.trig ? "muted small" : "" }, `${o.market || o.trig ? "worst " : ""}${u.price(o.price)}`)), h("td", { class: "num" }, fut ? `${u.amt(o.qty)} ${u.sym}` : u.amt(o.qty)),
           h("td", { class: "small" }, result, batch ? h("div", { class: "muted" }, `batch #${batch}`) : null),
-          h("td", {}, open ? [o.trig ? null : h("button", { class: "btn-link small", type: "button", onclick: () => editOrder(o) }, "Edit"), " ",
+          h("td", {}, open ? [o.trig || o.by ? null : h("button", { class: "btn-link small", type: "button", onclick: () => editOrder(o) }, "Edit"), " ",
             h("button", { class: "btn-link small", type: "button", onclick: () => cancel(o) }, "Cancel")] : null)),
           note ? h("tr", {}, h("td", { colspan: 5 }, h("div", { class: "note warn" }, note))) : null];
       }))) : h("div", { class: "empty" }, "Orders you place show here."),
@@ -923,15 +1114,59 @@ function myOrders(fut = false) {
     h("p", { class: "hint" }, "A trade is final once its batch is proven and settled on chain."));
 }
 
+// ---------------------------------------------------------------- advanced orders
+
+let least = null; // the smallest order, in quote units
+const smallest = async () => {
+  if (least === null) try { least = (await api("api/op/v1/limits")).small?.order ?? 0; } catch { /* asked again */ }
+  return least ?? 1_000_000;
+};
+const run = runner({ store: localStorage, locks: navigator.locks, words,
+  place: () => (S.account?.found ? `zycord.program.${S.cfg.vault}.${S.account.index}` : null), open: () => !!S.key && !!S.account?.inTree,
+  tell: ({ p, good }) => { const text = advanced.told(p); toast(text, good ? "ok" : "bad"); alerts.tell(good ? "good" : "bad", text); },
+  x: {
+    sign: async (o) => (await signOrders([o]))[0],
+    send: sendOrder,
+    cancel: async (seq) => { try { await cancelOrder({ seq }); } catch (e) { if (!e.refused) throw e; } }, // it has traded or is cancelled already
+    state: async (seq) => (await api(`api/op/v1/orders?seq=${seq}`))?.[0] || null,
+    find: async ({ body, kept }) => {
+      listedAt = 0;
+      await refreshElsewhere();
+      return loadOrders().find((o) => o.elsewhere && o.side === kept.side && o.price === kept.price && o.qty === kept.qty && (o.fut || 0) === body.market && (o.trig || 0) === (body.trig || 0)) || null;
+    },
+    book: (market) => api(`api/op/v1/book/${market}`),
+    mark: (market) => futures.marketsNow()?.find((m) => m.id === market)?.mark || null,
+    pos: (market) => { const list = futures.positionsNow(); return list ? list.find((p) => p.market === market)?.pos || 0 : null; },
+    least: smallest,
+  } });
+const advanced = advancedOrders({ h, toast, run, unitOf: (fut) => unit({ fut }), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw() });
+const programs = () => advanced.card(!!S.key);
+addEventListener("beforeunload", (e) => { if (run.running().length && S.key) e.preventDefault(); }); // the browser asks before it closes the page
+
 // ---------------------------------------------------------------- futures
 
-const futures = futuresPage({ h, S, tusd, api, post, toast, ask, draw: () => draw(), needAccount, placeOrder, myOrders, modal, cancelOrder, redraw, loadOrders: () => (S.account?.found ? loadOrders() : []) });
+const futures = futuresPage({ h, advanced, programs, placeMany, S, tusd, api, post, toast, ask, draw: () => draw(), needAccount, placeOrder, myOrders, modal, cancelOrder, redraw, alerts, prefs, mine, bar: (m) => info.bar(m), loadOrders: () => (S.account?.found ? loadOrders() : []) });
 views.futures = futures.view;
+
+const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts, unitOf: (m) => unit({ fut: m }),
+  pick: (m) => { if (m) futures.choose(m); location.hash = m ? "#/futures" : "#/trade"; } });
 
 // ---------------------------------------------------------------- funds
 
-const wallet = walletPage({ h, S, coins, tusd, needAccount, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures });
+const wallet = walletPage({ h, S, coins, tusd, needAccount, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts });
 views.wallet = wallet.view;
+
+// sendWithdrawal signs a withdrawal of `v` units of one coin, sends it and keeps it.
+async function sendWithdrawal(asset, v) {
+  const key = await unlockKey(), acct = S.account.index;
+  const { next } = await api(`api/op/v1/nonce/${acct}`);
+  const w = { acct, base: asset === 0 ? Number(v) : 0, quote: asset === 0 ? 0 : Number(v), nonce: next };
+  const { sig } = await signer.signWithdrawal(key, S.cfg.chainId, S.cfg.vault, w);
+  const rc = await post("api/op/v1/withdrawals", { ...w, sig });
+  if (!rc.ok) throw new Error(`Withdrawal refused: ${rc.reason}`);
+  saveWithdrawals([...loadWithdrawals(acct), { ...withdrawalRecord(w, rc), at: Math.floor(Date.now() / 1000) }], acct);
+  return { w, rc };
+}
 
 views.funds = () => {
   const a = S.account;
@@ -963,13 +1198,7 @@ views.funds = () => {
     try {
       if (!(await ask(`Withdraw ${wa.value} ${wc.symbol} to your wallet?`, [h("p", {}, "The exchange pays this to your account's owner wallet with the next batch. It always goes to your own wallet, never anywhere else."),
         h("dl", { class: "kv" }, h("dt", {}, wc.symbol), h("dd", {}, units(S.withdrawAsset, v)))], { confirm: "Withdraw" }))) return;
-      const key = await unlockKey();
-      const { next } = await api(`api/op/v1/nonce/${a.index}`);
-      const w = { acct: a.index, base: first ? Number(v) : 0, quote: first ? 0 : Number(v), nonce: next };
-      const { sig } = await signer.signWithdrawal(key, S.cfg.chainId, S.cfg.vault, w);
-      const rc = await post("api/op/v1/withdrawals", { ...w, sig });
-      if (!rc.ok) throw new Error(`Withdrawal refused: ${rc.reason}`);
-      saveWithdrawals([...loadWithdrawals(), { ...withdrawalRecord(w, rc), at: Math.floor(Date.now() / 1000) }]);
+      const { rc } = await sendWithdrawal(S.withdrawAsset, v);
       toast(`Withdrawal accepted for batch #${rc.batch}. It is paid when that batch settles.`, "ok");
       wa.value = "";
       draw();
@@ -1046,7 +1275,8 @@ views.safety = () => {
     a.lockQueued?.length ? "Change waiting for the next batch" : "Not locked";
   return h("div", {},
     h("h1", {}, "Account safety"),
-    h("p", { class: "lead" }, "Your trading key, locking your account, and asking for your exit."),
+    h("p", { class: "lead" }, "Your trading key, locking your account, and asking for your exit.",
+      accounts.several() ? [" This page is for ", h("b", {}, accounts.label()), ". ", h("a", { href: "#/accounts" }, "Change the account")] : null),
     h("div", { class: "grid g2" },
       h("div", { class: "card" }, h("h2", {}, "Trading key"),
         S.box ? h("div", {},
@@ -1057,10 +1287,10 @@ views.safety = () => {
             h("dt", {}, "Public key"), h("dd", { class: "mono" }, fmt.shortHex(S.box.x, 6)),
             h("dt", {}, "Created"), h("dd", {}, new Date(S.box.created).toLocaleDateString())),
           h("div", { class: "mt" },
-            h("button", { class: "btn btn-ghost", type: "button", onclick: downloadBackup }, "Download backup"), " ",
+            h("button", { class: "btn btn-ghost", type: "button", onclick: () => downloadBackup() }, "Download backup"), " ",
             sf.isProtected(S.box) ? h("button", { class: "btn btn-ghost", type: "button", onclick: removePasskey }, "Turn off second factor") :
               h("button", { class: "btn", type: "button", onclick: addPasskey }, "Add a passkey (2FA)"), " ",
-            S.key ? h("button", { class: "btn btn-ghost", type: "button", onclick: () => { S.key = null; renderChrome(); draw(); toast("Trading key locked."); } }, "Lock key now") :
+            S.key ? h("button", { class: "btn btn-ghost", type: "button", onclick: lockKeys }, "Lock key now") :
               h("button", { class: "btn btn-ghost", type: "button", onclick: () => unlockKey().then(draw, () => {}) }, "Unlock")),
           h("p", { class: "hint" }, sf.isProtected(S.box) ?
             "The key and its backups open with your passcode and your passkey or recovery code. It is asked for when the key is unlocked, not for every order, so lock the key when you leave. If you lose them, your funds can still leave through your wallet's exit request." :
@@ -1082,6 +1312,12 @@ views.safety = () => {
       h("a", { class: "btn btn-ghost", href: "#/escape" }, "How leaving on your own works")));
 };
 
+// ---------------------------------------------------------------- several accounts
+
+const accounts = subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, openKey, seal: ks.seal, generate: () => signer.generate(), validBox,
+  secondFactor: () => sf.isProtected(S.box), backup: downloadBackup, switchTo: useAccount, restore: () => restoreKey(), rows: () => wallet.rows(), withdraw: sendWithdrawal, loadWithdrawals, saveWithdrawals });
+views.accounts = accounts.view;
+
 // ---------------------------------------------------------------- escape guide (draft)
 
 views.escape = () => h("div", {},
@@ -1092,21 +1328,25 @@ views.escape = () => h("div", {},
 
 // ---------------------------------------------------------------- fees
 
+const referrals = referralsPart({ h, S, api, post, zcd, tusd, unlockKey, toast, draw,
+  sign: (key, r) => signer.signReferral(key, S.cfg.chainId, S.cfg.vault, r) });
+
 views.fees = () => {
   const den = S.cfg.fees.den;
-  const tiers = S.cfg.fees.tiers;
+  const tiers = S.cfg.fees.tiers, fut = S.cfg.futures.length > 0;
   const ex = 1000;
   return h("div", {},
     h("h1", {}, "Fees"),
     h("p", { class: "lead" }, "You pay a small share of each trade's value, in tUSD. A taker's order fills against one already in the book; a maker's order was in the book first."),
-    h("div", { class: "card" }, h("h2", {}, "Spot fee schedule"),
-      h("div", { class: "table-wrap" }, h("table", {},
-        h("tr", {}, h("th", {}, "Your 14-day volume"), h("th", { class: "num" }, "Taker"), h("th", { class: "num" }, "Maker")),
+    referrals.cards(),
+    h("div", { class: "card mt" }, h("h2", {}, "Fee schedule"),
+      h("div", { class: "table-wrap" }, h("table", { id: "tiers" },
+        h("tr", {}, h("th", {}, "Your 14-day volume"), h("th", { class: "num" }, "Spot taker"), h("th", { class: "num" }, "Spot maker"),
+          fut ? [h("th", { class: "num" }, "Futures taker"), h("th", { class: "num" }, "Futures maker")] : null),
         tiers.map((t, i) => h("tr", {},
           h("td", {}, i === 0 ? "Everyone" : `From ${tusd(t.minVolume, 0)} tUSD`),
-          h("td", { class: "num" }, fmt.pct(t.spotTaker, den)), h("td", { class: "num" }, fmt.pct(t.spotMaker, den)))))),
-      h("p", { class: "hint" }, S.cfg.futures.length ? `Futures: ${fmt.pct(tiers[0].perpTaker, den)} for takers and ${fmt.pct(tiers[0].perpMaker, den)} for makers, of the position's full value.` : null),
-      h("p", { class: "hint" }, "Volume counts spot trades twice. The tiers between the first and the last are not published yet, so they are not shown.")),
+          [t.spotTaker, t.spotMaker, ...(fut ? [t.perpTaker, t.perpMaker] : [])].map((r) => h("td", { class: "num" }, fmt.pct(r, den))))))),
+      h("p", { class: "hint" }, `Volume counts spot trades twice, and all accounts of your wallet together.${fut ? " Futures fees are a share of the position's full value, not of the margin you put in." : ""}`)),
     h("div", { class: "grid g2 mt" },
       h("div", { class: "card" }, h("h2", {}, "Example"),
         h("p", {}, `Buying ${ex.toLocaleString()} tUSD worth of ZCD as a taker costs at most `, h("b", {}, `${(ex * tiers[0].spotTaker / den).toFixed(2)} tUSD`), " in fees."),
@@ -1232,20 +1472,30 @@ async function main() {
   }
   S.wallet = S.cfg.mode === "live" ? new ZcdWallet(S.cfg.connector) : new SandboxWallet();
   const box = ks.load();
-  if (box && validBox(box) && box.vault === S.cfg.vault) S.box = box;
+  if (box && validBox(box)) accounts.keep(box); // also a key from before there were several
+  S.box = box && validBox(box) && box.vault === S.cfg.vault ? box : accounts.list()[0]?.box || null;
   signer.loadSigner().then(async () => {
     // The page checks the server's domain against its own: a signature is only ever made for the
     // vault shown here.
     const d = await signer.domain(S.cfg.chainId, S.cfg.vault);
     if (d !== S.cfg.domain) toast("Warning: the server's vault domain differs from the one this page computes.", "bad");
   }).catch((e) => toast(`The signer did not load: ${e.message}`, "bad"));
-  window.addEventListener("hashchange", () => { draw(); refreshMarket()?.then(() => draw(true)); });
+  referrals.arrive(location.hash);
+  window.addEventListener("hashchange", () => { referrals.arrive(location.hash); draw(); refreshMarket()?.then(() => draw(true)); });
   await Promise.all([refreshAccount(), refreshStatus(), refreshBook(), futures.refresh()]);
   await refreshVoided();
   await refreshWaiting();
+  await Promise.all([info.refresh(), refreshPnl()]);
   draw();
   refreshMarket()?.then(() => draw(true));
-  setInterval(tick, 3000);
+  $("settingsBtn").onclick = settingsDialog({ h, modal, toast, prefs, alerts, language });
+  // In the background a browser slows a page's own timers down to one a minute.
+  const byItself = () => setInterval(tick, 3000);
+  try {
+    const clock = new Worker("js/clock.js");
+    clock.onmessage = tick;
+    clock.onerror = byItself;
+  } catch { byItself(); }
 }
 
 main();

@@ -20,12 +20,13 @@ export function stopOrder({ pos, kind, trig, qty, fut }) {
   return { fut, side, limit: limit > 0n ? limit : 1n, qty: BigInt(qty), rest: true, reduce: true, trig: BigInt(trig), below: falls(pos, kind) };
 }
 
-// wrong says what is the matter with a trigger price, "" if nothing is. `mark` is the price now, `ends`
-// the price at which the exchange would close the position itself (0n: none).
-export function wrong({ pos, kind, trig, mark, ends = 0n }) {
+// wrong says what is the matter with a trigger price, "" if nothing is. `mark` is the price now, or the one at
+// which the position is to be opened (`from` names it), `ends` the price at which the exchange would close
+// the position itself (0n: none).
+export function wrong({ pos, kind, trig, mark, ends = 0n, from = "the price now" }) {
   pos = BigInt(pos);
   const down = falls(pos, kind), name = kind === LOSS ? "stop-loss" : "take-profit";
-  if (down ? trig >= mark : trig <= mark) return `The ${name} of a ${pos > 0n ? "long" : "short"} has to be ${down ? "below" : "above"} the price now.`;
+  if (down ? trig >= mark : trig <= mark) return `The ${name} of a ${pos > 0n ? "long" : "short"} has to be ${down ? "below" : "above"} ${from}.`;
   if (kind === LOSS && ends > 0n && (pos > 0n ? trig <= ends : trig >= ends)) return "The exchange would close the position before the price gets there. Choose a price nearer to the price now, or add money.";
   return "";
 }

@@ -2,6 +2,7 @@
 // withdrawal with its status.
 import * as fmt from "./format.js";
 import { holdings, mid, movements, status } from "./holdings.js";
+import { valueGraph } from "./valuegraph.js";
 import { walletGains } from "./walletgains.js";
 
 const SHOWN = 20; // rows of the list before "Show more"
@@ -12,6 +13,7 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
   const gains = walletGains({ h, S, api, tusd, toast, futures, sent, price: () => mid(S.book), draw });
   const amount = (asset, v) => fmt.fromUnits(v, coins()[asset].decimals);
   const cents = (v) => tusd((v / 10000n) * 10000n); // whole cents
+  const graph = valueGraph({ h, S, api, tusd, futures, holdings: () => rowsNow(), moves: () => (S.moves?.index === S.account?.index ? S.moves : null) });
   const rowsNow = () => holdings(S.account, orders(), money(), rates(), mid(S.book));
 
   // coinSelect is the drop-down menu for a coin; `note(asset)` is what each entry says beside its name.
@@ -92,6 +94,7 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
         tile("In use", worth((r) => r.orders + r.futures), "in open orders and backing futures")),
       holdingsCard(rows, !stop),
       S.cfg.futures?.length ? h("div", { class: "mt" }, futures.positions()) : null,
+      stop ? null : graph.view(),
       gains.gainsCard(),
       gains.tradesCard(),
       movesCard(),

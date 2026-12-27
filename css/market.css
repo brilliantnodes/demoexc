@@ -1,0 +1,85 @@
+/* The line above the chart, the list of markets, funding, book grouping and the settings button. */
+.tiles { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.gear { padding: 8px 10px; }
+.gear svg { width: 20px; height: 20px; }
+.market-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 26px; }
+.market-pick { font-size: 16px; }
+.fact { display: flex; flex-direction: column; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.fact .small { font-weight: 400; }
+.modal:has(.market-list) { width: min(900px, 100%); }
+.modal .input + .seg { margin-top: 12px; }
+.market-list td { vertical-align: middle; }
+.market-list tr.pick { cursor: pointer; }
+.market-list tr.pick:hover { background: var(--hover); }
+.market-list .name { color: var(--ink); text-align: left; white-space: nowrap; }
+.sorter { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; white-space: nowrap; }
+.sorter:hover { color: var(--accent); }
+.star { border: 0; background: none; font-size: 19px; line-height: 1; min-width: 32px; min-height: 32px; cursor: pointer; color: var(--ink-3); }
+.star.on { color: var(--warn); }
+.grouper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.grouper span { min-width: 56px; text-align: center; padding: 0 6px; color: var(--ink-2); }
+.grouper button { border: 0; background: none; min-width: 32px; min-height: 30px; cursor: pointer; color: var(--ink-2); font-size: 16px; }
+.grouper button:disabled { color: var(--ink-3); opacity: .5; cursor: default; }
+.chart .pay-long { fill: var(--buy); }
+.chart .pay-short { fill: var(--sell); }
+@media (max-width: 700px) {
+  .market-list :is(th, td):is(:nth-child(5), :nth-child(6), :nth-child(7)) { display: none; }
+  .market-list :is(th, td) { padding: 8px 5px; }
+}
+.book .row span:nth-last-child(-n+2) { text-align: right; }
+
+/* The chart's tools, indicators, and the trader's own trades and drawings (js/chart.js). */
+:root { --i1: #2563eb; --i2: #c2570c; --i3: #9333ea; --i4: #0e7490; }
+:root[data-theme="dark"] { --i1: #7db0ff; --i2: #ffab5e; --i3: #cf9bff; --i4: #58cbe0; }
+.chart-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.tool { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink-2); font-size: 13px; font-weight: 600; cursor: pointer; }
+.tool:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.tool.on { background: var(--accent-2); border-color: var(--accent); color: var(--accent); }
+.tool:disabled { opacity: .4; cursor: default; }
+.tool[hidden] { display: none; }
+.tool svg { width: 18px; height: 18px; }
+.tool-gap { flex: 1; }
+.menu { position: relative; }
+.menu summary { list-style: none; }
+.menu summary::-webkit-details-marker { display: none; }
+.menu summary::after { content: "▾"; margin-left: 6px; }
+.menu-list { position: absolute; z-index: 3; top: 40px; left: 0; width: max-content; max-width: 80vw; padding: 12px 16px 2px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .2); }
+.tick { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--ink-2); margin: 0 0 10px; cursor: pointer; }
+.tick input { margin-top: 3px; accent-color: var(--accent); }
+.menu-list hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0 10px; }
+.chart-more { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+.chart-more b { color: var(--ink); font-weight: 600; }
+.chart-more:empty { display: none; }
+.swatch { display: inline-block; width: 12px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; background: var(--c); }
+.i1 { --c: var(--i1); } .i2 { --c: var(--i2); } .i3 { --c: var(--i3); } .i4 { --c: var(--i4); }
+.chart .ind { fill: none; stroke: var(--c); stroke-width: 1.6; }
+.chart .mine { --c: var(--ink-2); }
+.chart .mine.buy { --c: var(--buy); } .chart .mine.sell { --c: var(--sell); } .chart .mine.warn { --c: var(--warn); }
+.chart line.mine { stroke: var(--c); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart text.mine { fill: var(--c); font-size: 11.5px; font-weight: 600; paint-order: stroke; stroke: var(--card); stroke-width: 4px; }
+.chart .trade { stroke: var(--card); stroke-width: 1.5; }
+.chart .bought { fill: var(--buy); } .chart .sold { fill: var(--sell); }
+.chart .drawn { stroke: var(--accent); stroke-width: 1.6; fill: var(--card); }
+.chart .drawn.picked { stroke-width: 2.6; }
+svg.chart.drawing { cursor: crosshair; touch-action: none; }
+svg.chart { user-select: none; -webkit-user-select: none; }
+
+/* The graph of the account's value (js/valuegraph.js). */
+.card-head.wrap { flex-wrap: wrap; }
+#valueGraph { margin-top: 18px; }
+.chart .worth-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.chart .worth-fill { fill: var(--accent); opacity: .12; }
+.chart .worth-dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+
+/* Advanced orders: the forms and the card of those at work. */
+#ticket .seg.many button { padding: 9px 4px; font-size: 14px; }
+#futuresTicket .seg.many button { padding: 9px 2px; font-size: 13px; }
+.program { padding: 14px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.program:first-of-type { border-top: 0; padding-top: 0; }
+.program-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; font-size: 14.5px; }
+.program-act { display: flex; gap: 16px; }
+.program progress { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 99px; background: var(--line); overflow: hidden; }
+.program progress::-webkit-progress-bar { background: var(--line); }
+.program progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }
+.program progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
+.tag.warn { background: var(--warn-2); color: var(--warn); }

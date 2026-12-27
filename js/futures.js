@@ -2,10 +2,16 @@
 // which the exchange would close them. What an order does to the account comes from margin.js.
 import { marketChart } from "./chart.js";
 import * as fmt from "./format.js";
+import { owed } from "./funding.js";
+import { group, grouper } from "./grouping.js";
 import { accountOf, after, closingPrice, fits, level, quotesOf } from "./margin.js";
 import { marketOrder, worse } from "./ticket.js";
 import { AMOUNT_STEP, stepper } from "./stepper.js";
+import { closing as closingOf } from "./closing.js";
+import { mostLots, share, sizeBar } from "./sizebar.js";
+import { TRAIL } from "./programs.js";
 import { LOSS, PROFIT, stopOrder, stopsOf, wrong } from "./stops.js";
+import { atPrice, lostStops, triggerOrder } from "./trigger.js";
 import { margin as marginOf, title } from "./warnings.js";
 
 // contracts says how amounts and prices of a futures market read (see demo.FuturesMarket).
@@ -23,9 +29,10 @@ export const contracts = (m) => ({
 const one = (dec) => fmt.fromUnits(1, dec, 0);
 
 // futuresPage builds the page out of what app.js hands it.
-export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccount, placeOrder, myOrders, modal, cancelOrder, loadOrders, redraw }) {
-  const F = { market: null, side: 1, type: "market", lev: 2n, price: "", money: "", loss: "", profit: "", more: false, only: false, data: null, book: null, seen: null };
-  const chart = marketChart({ h, api });
+export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, post, toast, ask, draw, needAccount, placeOrder, myOrders, modal, cancelOrder, loadOrders, redraw, alerts, bar, prefs, mine }) {
+  const F = { market: null, side: 1, type: "market", lev: 2n, price: "", money: "", trig: "", then: "market", part: "", loss: "", profit: "", more: false, only: false, reduce: false, data: null, book: null, seen: null };
+  const chart = marketChart({ h, api, prefs, vault: () => S.cfg.vault, mine });
+  const steps = grouper(h, () => redraw("futuresBook", () => bookCard(now(), contracts(now()))));
   const markets = () => S.cfg.futures;
   const now = () => markets().find((m) => m.id === F.market) || markets()[0];
   // A market the server gave no name still has to show: its contracts and raw prices do.
@@ -49,12 +56,15 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
     if (book && want === F.market) F.book = book;
   }
 
+  // forget drops what is one account's, before the page changes to another.
+  const forget = () => { F.data = null; F.seen = null; };
+
   // tellClosings announces what the exchange closed since the last look.
   function tellClosings() {
     const list = F.data.account?.closed || [];
     const newest = list[0]?.batch || 0;
     if (F.seen !== null) {
-      for (const c of list.filter((c) => c.batch > F.seen).slice(0, 2).reverse()) toast(closing(c), "bad");
+      for (const c of list.filter((c) => c.batch > F.seen).slice(0, 2).reverse()) { toast(closing(c), "bad"); alerts.tell("bad", closing(c)); }
     }
     if (F.data.account) F.seen = Math.max(F.seen || 0, newest);
   }
@@ -86,22 +96,23 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
   function choose(id) {
     F.market = id;
     F.book = null;
-    F.price = F.loss = F.profit = "";
+    F.price = F.trig = F.part = F.loss = F.profit = "";
     refresh().then(() => draw());
   }
 
   function bookCard(m, u) {
     const b = F.book || { bids: [], asks: [] };
-    const asks = b.asks.slice(0, 6).reverse(), bids = b.bids.slice(0, 6);
+    const { step, el } = steps.of(m.id, (b.asks[0] || b.bids[0])?.price, (n) => u.price(n));
+    const asks = group(b.asks, step, true).slice(0, 6).reverse(), bids = group(b.bids, step, false).slice(0, 6);
     const maxQ = Math.max(1, ...asks.map((l) => l.qty), ...bids.map((l) => l.qty));
     const row = (l, cls) => {
       const bar = h("div", { class: "bar" });
       bar.style.width = `${Math.round((l.qty / maxQ) * 100)}%`;
-      return h("div", { class: `row ${cls}`, title: "Use this price", onclick: () => { F.price = u.price(l.price).replace(/,/g, ""); F.type = "limit"; F.side = cls === "ask" ? 1 : 0; draw(); } },
+      return h("div", { class: `row ${cls}`, title: "Use this price", onclick: () => { F.price = u.price(l.price).replace(/,/g, ""); if (F.type === "stop") F.then = "limit"; else F.type = "limit"; F.side = cls === "ask" ? 1 : 0; draw(); } },
         bar, h("span", { class: "p" }, u.price(l.price)), h("span", {}, u.amt(l.qty)), h("span", {}, tusd(((BigInt(l.qty) * BigInt(l.price)) / 1000000n) * 1000000n, 0)));
     };
     return h("div", { class: "card", id: "futuresBook" },
-      h("div", { class: "card-head" }, h("h2", {}, "Order book"), h("span", { class: "pill grey" }, `${m.symbol} futures`)),
+      h("div", { class: "card-head" }, h("h2", {}, "Order book"), el),
       h("div", { class: "book" },
         h("div", { class: "row head" }, h("span", {}, "Price (tUSD)"), h("span", {}, `Amount (${m.symbol})`), h("span", {}, "Total")),
         asks.length ? asks.map((l) => row(l, "ask")) : h("div", { class: "empty" }, "No one is selling right now"),
@@ -111,34 +122,49 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
   }
 
   function ticket(m, u) {
-    const buy = F.side === 1, market = F.type === "market";
+    const buy = F.side === 1, market = F.type === "market", waits = F.type === "stop"; // waits: for its trigger
+    const byMarket = market || (waits && F.then === "market"); // no price of the trader's own
     const ready = S.account?.found && S.account.inTree && F.data?.account;
     const im = F.data ? quotes().get(m.id).im : 2000n;
     const shut = F.data?.markets.find((x) => x.id === m.id)?.open === false; // reduce-only
     const top = 10000n / im;
     const levels = [1n, 2n, 3n, 5n, 10n, 20n, 50n].filter((l) => l <= top);
     if (F.lev > top) F.lev = top;
-    let amount, price, err, loss, profit;
-    let shown = null;
+    const had = (acct) => acct.positions.find((x) => x.market === m.id)?.pos || 0n;
+    const open = F.data?.account ? had(account()) : 0n, size = open < 0n ? -open : open;
+    if (!open) F.reduce = false;
+    const reduce = F.reduce;
+    let amount, price, trigger, err, loss, profit;
+    let shown = null, most = 0n;
     const sum = h("dl", { class: "kv sum" });
     const line = (k, v) => sum.append(h("dt", {}, k), h("dd", {}, v));
     const spot = h("p", { class: "hint" });
+    const plain = (t) => t.replace(/,/g, "");
 
-    // plan turns `put` tUSD, and the price typed, into an order.
+    // plan turns `put`, and the prices typed, into an order. `put` is tUSD of margin, or contracts if the
+    // order only makes a position smaller.
     const plan = (put) => {
-      let ref, limit;
-      if (market) {
-        const o = marketOrder(F.book, F.side, 1n);
-        if (!o) return { bad: `No one is ${buy ? "selling" : "buying"} right now.` };
-        ref = BigInt((buy ? F.book.asks : F.book.bids)[0].price);
-        limit = o.limit;
-      } else {
+      let ref, limit = 0n, wait;
+      if (!byMarket) {
         limit = price.value ? u.parsePrice(price.value) : 0n;
         if (limit === null) return { bad: u.badPrice() };
         if (!limit) return {};
         ref = limit;
       }
-      const qty = (put * F.lev) / ref;
+      if (waits) {
+        const trig = trigger.value ? u.parsePrice(trigger.value) : 0n;
+        if (trig === null) return { bad: u.badPrice() };
+        if (!trig) return {};
+        wait = triggerOrder({ side: F.side, qty: 0n, trig, mark: quotes().get(m.id).mark, limit, reduce, fut: m.id });
+        if (!wait) return { bad: "The price is there already. Use a market order, or another trigger price." };
+        ref = limit = wait.limit;
+      } else if (market) {
+        const o = marketOrder(F.book, F.side, 1n);
+        if (!o) return { bad: `No one is ${buy ? "selling" : "buying"} right now.` };
+        ref = BigInt((buy ? F.book.asks : F.book.bids)[0].price);
+        limit = o.limit;
+      }
+      const qty = reduce ? put : (put * F.lev) / ref;
       const base = { market: m.id, side: F.side, fee: fee(), den: den() };
       let at = limit, filled = qty;
       if (market && qty) {
@@ -146,64 +172,80 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
         filled = o.filled;
         at = (o.total + (buy ? o.filled - 1n : 0n)) / o.filled; // the average, rounded against the trader
       }
-      return { qty, limit, at, filled, ref, order: { ...base, qty, price: at } };
+      return { qty, limit, at, filled, ref, wait, order: { ...base, qty, price: at } };
     };
 
-    const had = (acct) => acct.positions.find((x) => x.market === m.id)?.pos || 0n;
+    // when is the account at the price where the order trades: the price now, or its trigger.
+    const when = (p) => (p.wait ? atPrice(account(), quotes(), m.id, p.wait.trig) : { acct: account(), quotes: quotes() });
+
     const turning = (acct) => had(acct) !== 0n && had(acct) > 0n !== buy; // against an open position: frees margin first
 
     // mostMoney is the most tUSD that can go into this trade: a little less than the rules allow,
     // because the price moves while the trader reads.
-    const mostMoney = (acct, q) => {
-      let lo = 0n, hi = (turning(acct) ? (money().equity + money().held) * 2n : room(!market)) + 1n;
-      while (hi - lo > 1n) {
-        const mid = (lo + hi) / 2n, p = plan(mid);
-        if (p.order && (!p.qty || fits(acct, q, p.order))) lo = mid; else hi = mid;
-      }
-      return (lo * 998n) / 1000n;
+    const mostMoney = (acct) => {
+      const top = turning(acct) ? (money().equity + money().held) * 2n : room(!market);
+      return (mostLots(top, (put) => { const p = plan(put); if (!p.order) return false; const w = when(p); return !p.qty || fits(w.acct, w.quotes, p.order); }) * 998n) / 1000n;
     };
+    const cents = (v) => plain(fmt.fromUnits(v / 10000n, 2));
+
+    const bar = sizeBar(h, "Size", (pct) => {
+      amount.value = !most ? "" : reduce ? plain(u.amt(share(most, pct))) : cents(share(most / 10000n, pct) * 10000n);
+      update();
+    });
 
     const update = () => {
       err.textContent = "";
       sum.replaceChildren();
       spot.replaceChildren();
       shown = null;
-      F.money = amount.value;
-      if (!market) F.price = price.value;
-      else [F.loss, F.profit] = [loss.value, profit.value];
+      if (reduce) F.part = amount.value; else F.money = amount.value;
+      if (!byMarket) F.price = price.value;
+      if (waits) F.trig = trigger.value;
+      if (!reduce) [F.loss, F.profit] = [loss.value, profit.value];
       if (!ready) return;
-      const put = amount.value ? fmt.toUnits(amount.value, 6) : 0n;
-      if (put === null) { err.textContent = "Enter an amount in tUSD."; return; }
+      const put = amount.value ? (reduce ? u.parseAmt(amount.value) : fmt.toUnits(amount.value, 6)) : 0n;
+      if (put === null) { err.textContent = reduce ? u.badAmount() : "Enter an amount in tUSD."; return; }
       const p = plan(put);
       if (p.bad) { err.textContent = p.bad; return; }
-      const acct = account(), q = quotes();
-      if (p.order) {
-        const text = fmt.fromUnits(mostMoney(acct, q) / 10000n, 2).replace(/,/g, "");
+      const open = had(account()), size = open < 0n ? -open : open;
+      if (reduce) {
+        most = size;
+        spot.append(`Your ${open > 0n ? "long" : "short"} is ${u.amt(size)} ${u.sym}.`);
+      } else if (p.order) {
+        most = mostMoney(account());
         spot.append(`Free for new positions: ${tusd((room(!market) / 10000n) * 10000n)} tUSD. `,
-          h("button", { class: "btn-link", type: "button", onclick: () => { amount.value = text; update(); } }, `Use the most (${text})`));
+          h("button", { class: "btn-link", type: "button", onclick: () => { amount.value = cents(most); update(); } }, `Use the most (${cents(most)})`));
       }
+      if (reduce) bar.at(most, put); else bar.at(most / 10000n, put / 10000n);
       if (!put || !p.order) return;
       if (!p.qty) { err.textContent = `That is less than the smallest position, ${u.amt(1)} ${u.sym}.`; return; }
-      const then = after(acct, q, p.order), open = had(acct);
-      if (shut && (!turning(acct) || p.qty > (open < 0n ? -open : open))) { err.textContent = "This market takes only orders that make a position smaller."; return; }
-      line("Position", `${u.amt(p.qty)} ${u.sym}`);
+      if (reduce && !turning(account())) { err.textContent = `To make your ${open > 0n ? "long" : "short"} smaller, choose ${open > 0n ? "Short" : "Long"} above.`; return; }
+      if (reduce && p.qty > size) { err.textContent = `That is more than your position of ${u.amt(size)} ${u.sym}.`; return; }
+      const { acct, quotes: q } = when(p), then = after(acct, q, p.order);
+      if (shut && (!turning(acct) || p.qty > size)) { err.textContent = "This market takes only orders that make a position smaller."; return; }
+      if (p.wait) line("Waits until the price now is", `${p.wait.below ? "at or below" : "at or above"} ${u.price(p.wait.trig)} tUSD`);
+      line(reduce ? "Closes" : "Position", `${u.amt(p.qty)} ${u.sym}`);
       line("Worth", `${tusd(((p.qty * p.at) / 10000n) * 10000n)} tUSD`);
-      if (market) line(buy ? "Worst price you can pay" : "Worst price you can get", `${u.price(p.limit)} tUSD`);
+      if (byMarket) line(buy ? "Worst price you can pay" : "Worst price you can get", `${u.price(p.limit)} tUSD`);
       if (market && p.filled < p.qty) line("Can trade now, about", `${u.amt(p.filled)} ${u.sym}`);
       line(market ? "Fee, about" : "Fee, at most", `${tusd((p.qty * p.at * fee()) / den() / 10000n * 10000n)} tUSD (${fmt.pct(fee(), den())})`);
       const stop = closingPrice(then, q, m.id), pos = then.positions.find((x) => x.market === m.id)?.pos || 0n;
       line("The exchange closes it near", !pos ? "nothing left to close" : stop ? `${u.price(stop)} tUSD` : "no price: fully paid for");
-      if (turning(acct)) {
-        sum.append(h("dt", { class: "wide" }, `You already have a ${open > 0n ? "long" : "short"} of ${u.amt(open < 0n ? -open : open)} ${u.sym}: this order makes it smaller first.`), h("dd", {}));
+      if (turning(acct) && !reduce) {
+        sum.append(h("dt", { class: "wide" }, `You already have a ${open > 0n ? "long" : "short"} of ${u.amt(size)} ${u.sym}: this order makes it smaller first.`), h("dd", {}));
       }
-      if (!fits(acct, q, p.order) || (put > room(!market) && !turning(acct))) { err.textContent = `You do not have enough free tUSD for that. The most at ${F.lev}x is above.`; return; }
+      if (!reduce && (!fits(acct, q, p.order) || (put > room(!market) && !turning(acct)))) { err.textContent = `You do not have enough free tUSD for that. The most at ${F.lev}x is above.`; return; }
       p.stops = [];
-      for (const [kind, text] of market ? [[LOSS, F.loss], [PROFIT, F.profit]] : []) {
+      for (const [kind, text] of reduce ? [] : [[LOSS, F.loss], [PROFIT, F.profit]]) {
         if (!text) continue;
         if (turning(acct)) { err.textContent = "This order makes an open position smaller. Set the stop-loss at the position below."; return; }
         const trig = u.parsePrice(text);
         if (!trig) { err.textContent = u.badPrice(); return; }
-        const bad = wrong({ pos: buy ? 1n : -1n, kind, trig, mark: q.get(m.id).mark, ends: stop || 0n });
+        const side = buy ? 1n : -1n, mark = quotes().get(m.id).mark;
+        // One that opens later has its stops around its own price; if there is a position already, they
+        // stand behind that too, so the price now must not have reached them.
+        const bad = (market ? "" : wrong({ pos: side, kind, trig, mark: p.wait ? p.wait.trig : p.limit, ends: stop || 0n, from: "the price of your order" }))
+          || (market || open ? wrong({ pos: side, kind, trig, mark, ends: stop || 0n }) : "");
         if (bad) { err.textContent = bad; return; }
         line(kind === LOSS ? "Stop-loss" : "Take-profit", `at ${u.price(trig)} tUSD`);
         p.stops.push({ kind, trig });
@@ -212,7 +254,10 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
     };
 
     const submit = async () => {
-      if (!amount.value || (!market && !price.value)) { err.textContent = market ? "Enter how much to put in." : "Enter a price and how much to put in."; return; }
+      if (!amount.value || (!byMarket && !price.value) || (waits && !trigger.value)) {
+        err.textContent = `Enter ${[waits && "a trigger price", !byMarket && "a price", reduce ? "how much to close" : "how much to put in"].filter(Boolean).join(" and ").replace(" and ", waits && !byMarket ? ", " : " and ")}.`;
+        return;
+      }
       try {
         const before = shown;
         await refresh();
@@ -222,41 +267,79 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
           err.textContent = "The price just moved. Check the new worst price and press again.";
           return;
         }
-        const { qty, limit, stops } = before || shown;
+        const { qty, limit, stops, wait } = before || shown;
+        if (wait && wait.below !== shown.wait.below) { err.textContent = "The price just went past your trigger. Check it and press again."; return; }
         const size = () => { const n = had(account()); return n < 0n ? -n : n; };
         const was = size();
-        toast(await placeOrder({ side: F.side, limit, qty, rest: !market, market, fut: m.id, only: !market && F.only }), "ok");
-        amount.value = F.money = F.loss = F.profit = "";
+        toast(await placeOrder({ side: F.side, limit, qty, rest: wait ? wait.rest : !market, market: byMarket, fut: m.id, reduce, only: F.type === "limit" && F.only,
+          ...(wait ? { trig: wait.trig, below: wait.below } : {}) }), "ok");
+        amount.value = F.money = F.part = F.trig = F.loss = F.profit = "";
+        if (trigger) trigger.value = "";
+        if (!reduce) loss.clear(), profit.clear();
         await refresh();
-        if (stops.length && size() > was) await protect(had(account()), m, stops.map((x) => ({ ...x, qty: size() - was })));
+        const now = market ? size() - was : qty; // an order that waits has its stops from the start
+        if (stops.length && now > 0n) await protect(buy ? 1n : -1n, m, stops.map((x) => ({ ...x, qty: now })), market ? "position is open" : "order is placed");
         draw();
       } catch (e) { toast(e.message, "bad"); }
     };
 
+    const type = (t, label) => pick("", F.type === t, label, () => { F.type = t; draw(); });
+    const priceField = (label) => h("label", { class: "field" }, h("span", {}, label),
+      h("div", { class: "input" }, price = h("input", { inputmode: "decimal", placeholder: "0", value: F.price, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"),
+        stepper(h, price, "Price", "tUSD", () => ({ ...u.priceSteps(), start: best(u) }))));
     const lev = h("div", { class: "seg many", role: "tablist" }, levels.map((l) => pick("", F.lev === l, `${l}x`, () => { F.lev = l; draw(); })));
-    const card = h("div", { class: "card" },
-      h("div", { class: "seg", role: "tablist" }, side(1, "Long (price up)", "buy"), side(0, "Short (price down)", "sell")),
-      h("div", { class: "seg", role: "tablist" }, pick("", market, "Market order", () => { F.type = "market"; draw(); }), pick("", !market, "Limit order", () => { F.type = "limit"; draw(); })),
-      market ? null : h("label", { class: "field" }, h("span", {}, `Price per ${u.sym}`),
-        h("div", { class: "input" }, price = h("input", { inputmode: "decimal", placeholder: "0", value: F.price, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"),
-          stepper(h, price, "Price", "tUSD", () => ({ ...u.priceSteps(), start: best(u) })))),
-      h("label", { class: "field" }, h("span", {}, "Your money in this trade"),
-        h("div", { class: "input" }, amount = h("input", { inputmode: "decimal", placeholder: "0.00", value: F.money, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"),
-          stepper(h, amount, "Your money", "tUSD", () => ({ by: AMOUNT_STEP, dec: 6 }))), spot),
-      !market ? null : h("details", { class: "field", open: F.more ? true : null, ontoggle: (e) => { F.more = e.target.open; } }, h("summary", {}, "Stop-loss and take-profit"),
-        loss = stopField(u, "Stop-loss: close it if the price gets this bad", F.loss, () => update()), profit = stopField(u, "Take-profit: close it if the price gets this good", F.profit, () => update())),
-      market ? null : h("label", { class: "check" }, h("input", { type: "checkbox", checked: F.only ? true : null, onchange: (e) => { F.only = e.target.checked; } }),
+    const head = [h("div", { class: "seg", role: "tablist" }, side(1, "Long (price up)", "buy"), side(0, "Short (price down)", "sell")),
+      h("div", { class: "seg many", role: "tablist" }, type("market", "Market order"), type("limit", "Limit order"), type("stop", "Stop order"), type("more", "Advanced"))];
+    if (F.type === "more") return moreTicket(m, u, head, { ready, had, shut });
+    const card = h("div", { class: "card", id: "futuresTicket" }, head,
+      waits ? [h("p", { class: "hint first" }, "It waits, out of the book, until the price now reaches your trigger. The trigger can be above or below."),
+        h("label", { class: "field" }, h("span", {}, "Trigger price"),
+          h("div", { class: "input" }, trigger = h("input", { inputmode: "decimal", placeholder: "0", value: F.trig, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"),
+            stepper(h, trigger, "Trigger price", "tUSD", () => ({ ...u.priceSteps(), start: F.data ? plain(u.price(quotes().get(m.id).mark)) : "" })))),
+        h("div", { class: "field" }, h("span", { class: "label" }, "Then trade"), h("div", { class: "seg", role: "tablist" },
+          pick("", F.then === "market", "At the market price", () => { F.then = "market"; draw(); }), pick("", F.then === "limit", "At my price", () => { F.then = "limit"; draw(); })))] : null,
+      byMarket ? null : priceField(`Price per ${u.sym}`),
+      h("label", { class: "field" }, h("span", {}, reduce ? "How much to close" : "Your money in this trade"),
+        h("div", { class: "input" }, amount = h("input", { inputmode: "decimal", placeholder: "0.00", value: reduce ? F.part : F.money, oninput: () => update() }), h("span", { class: "unit" }, reduce ? u.sym : "tUSD"),
+          stepper(h, amount, reduce ? "Amount" : "Your money", reduce ? u.sym : "tUSD", () => (reduce ? u.amtSteps() : { by: AMOUNT_STEP, dec: 6 }))), spot),
+      bar.el,
+      reduce ? null : h("details", { class: "field", open: F.more ? true : null, ontoggle: (e) => { F.more = e.target.open; } }, h("summary", {}, "Stop-loss and take-profit"),
+        loss = stopField(u, "Stop-loss: close it if the price gets this bad", F.loss, () => update()), profit = stopField(u, "Take-profit: close it if the price gets this good", F.profit, () => update()),
+        market ? null : h("p", { class: "hint" }, "They wait together with your order and close what it opens. If you cancel the order before it trades, they go too.")),
+      open || reduce ? h("label", { class: "check" }, h("input", { type: "checkbox", id: "reduceOnly", checked: reduce ? true : null, onchange: (e) => { F.reduce = e.target.checked; if (F.reduce) F.side = open > 0n ? 0 : 1; draw(); } }),
+        h("span", {}, "Reduce only", h("br"), h("span", { class: "muted small" }, `Never more than closing your ${open > 0n ? "long" : "short"} of ${u.amt(size)} ${u.sym}.`))) : null,
+      F.type !== "limit" ? null : h("label", { class: "check" }, h("input", { type: "checkbox", checked: F.only ? true : null, onchange: (e) => { F.only = e.target.checked; } }),
         h("span", {}, "Only wait in the book, never trade right away", h("br"), h("span", { class: "muted small" }, "It is refused if it would match now. An order that waits pays the lower maker fee."))),
-      h("div", { class: "field" }, h("span", { class: "label" }, "Leverage"), lev),
+      reduce ? null : h("div", { class: "field" }, h("span", { class: "label" }, "Leverage"), lev),
       err = h("div", { class: "err" }),
       sum,
-      h("button", { class: `btn btn-lg ${buy ? "btn-buy" : "btn-sell"} mt`, type: "button", disabled: ready ? null : true, onclick: submit }, `Open ${long(F.side)}`),
+      h("button", { class: `btn btn-lg ${buy ? "btn-buy" : "btn-sell"} mt`, type: "button", disabled: ready ? null : true, onclick: submit }, reduce ? `Reduce ${long(1 - F.side)}` : `Open ${long(F.side)}`),
       h("p", { class: "hint" }, "All your tUSD stands behind all your positions, so a loss can take more than you put into this one trade. ZCD does not count as margin."),
-      h("p", { class: "hint" }, S.cfg.mode === "sandbox" ? "On the exchange, longs and shorts also pay each other a small funding rate over time. This test version charges none."
-        : "Longs and shorts also pay each other a small funding rate over time. It is counted in your tUSD, not in a position's gain or loss."));
+      h("p", { class: "hint" }, `Longs and shorts also pay each other a small funding rate over time. It is counted in your tUSD, not in a position's gain or loss.${S.cfg.mode === "sandbox" ? " In this test version the rate is made up." : ""}`));
     S.refreshTicket = update;
     setTimeout(update, 0);
     return card;
+  }
+
+  // moreTicket is the ticket for the advanced orders (advanced.js). Here amounts are in the coin.
+  function moreTicket(m, u, head, { ready, had, shut }) {
+    const side = F.side, pos = ready ? had(account()) : 0n;
+    const order = (qty, price) => ({ market: m.id, side, qty, price, fee: fee(), den: den() });
+    const pays = (qty, price) => {
+      const acct = account(), q = quotes(), grows = !had(acct) || had(acct) > 0n === (side === 1);
+      const value = qty * price * q.get(m.id).im;
+      return fits(acct, q, order(qty, price)) && (!grows || value <= room(true) * 10000n);
+    };
+    const most = (price) => {
+      const all = (money().equity * 10000n) / quotes().get(m.id).im / price, open = had(account());
+      return (mostLots(all + (open < 0n ? -open : open), (q) => !q || pays(q, price)) * 998n) / 1000n;
+    };
+    const { el, update } = advanced.form({ id: m.id, u, side, ready, book: () => F.book, mark: () => (F.data ? quotes().get(m.id).mark : null), most, pos,
+      bad: ({ qty, price }) => (shut ? "This market takes only orders that make a position smaller." : pays(qty, price) ? "" : "You do not have enough free tUSD for that. Max above is the most."),
+      place: placeMany, done: () => { refresh().then(() => draw()); } });
+    S.refreshTicket = update;
+    setTimeout(update, 0);
+    return h("div", { class: "card", id: "futuresTicket" }, head, el);
   }
 
   // stopField is an input for a trigger price; its value is the text typed.
@@ -265,11 +348,13 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
     const el = h("label", { class: "field" }, h("span", {}, label),
       h("div", { class: "input" }, input = h("input", { inputmode: "decimal", placeholder: "none", value, oninput }), h("span", { class: "unit" }, "tUSD")));
     Object.defineProperty(el, "value", { get: () => input.value.trim() });
+    el.clear = () => { input.value = ""; };
     return el;
   }
 
-  // protect places stops for position `pos`, and says so if one of them could not be placed.
-  async function protect(pos, m, stops) {
+  // protect places stops for position `pos`, or for an order that is to open it, and says so if one of
+  // them could not be placed.
+  async function protect(pos, m, stops, what = "position is open") {
     const u = contracts(m);
     for (const { kind, trig, qty } of stops) {
       const name = kind === LOSS ? "stop-loss" : "take-profit";
@@ -277,7 +362,7 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
         await placeOrder(stopOrder({ pos, kind, trig, qty, fut: m.id }));
         toast(`Your ${name} at ${u.price(trig)} tUSD is set.`, "ok");
       } catch (e) {
-        toast(`Your position is open, but its ${name} is not set. ${e.message}`, "bad");
+        toast(`Your ${what}, but its ${name} is not set. ${e.message}`, "bad");
         return false;
       }
     }
@@ -335,25 +420,23 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
   function stopsLine(p, u) {
     const list = stopsOf(loadOrders(), p.market, p.pos), size = Math.abs(p.pos);
     const say = ({ o, kind }) => `${kind === LOSS ? "Stop-loss" : "Take-profit"} at ${u.price(o.trig)}${o.qty < size ? ` for ${u.amt(o.qty)} ${u.sym}` : ""}`;
-    return h("tr", { class: "stops" }, h("td", { colspan: 7, class: "small" }, h("span", { class: "muted" }, list.length ? `${list.map(say).join(", ")}. ` : "No stop-loss. "),
-      h("button", { class: "btn-link small", type: "button", onclick: () => setStops(p) }, list.length ? "Change" : "Set a stop-loss or take-profit")));
+    return h("tr", { class: "stops" }, h("td", { colspan: 8, class: "small" }, h("span", { class: "muted" }, list.length ? `${list.map(say).join(", ")}. ` : "No stop-loss. "),
+      h("button", { class: "btn-link small", type: "button", onclick: () => setStops(p) }, list.length ? "Change" : "Set a stop-loss or take-profit"), " ",
+      h("button", { class: "btn-link small", type: "button", onclick: () => { choose(p.market); F.type = "more"; advanced.open(TRAIL); draw(); document.getElementById("futuresTicket")?.scrollIntoView({ block: "center" }); } }, "Trailing stop")));
   }
 
-  async function close(p) {
-    const m = byId(p.market), u = contracts(m), out = p.pos > 0 ? 0 : 1;
-    const qty = BigInt(Math.abs(p.pos));
-    try {
-      const book = await api(`api/op/v1/book/${p.market}`);
-      const o = marketOrder(book, out, qty);
-      if (!o) throw new Error(`No one is ${out === 1 ? "selling" : "buying"} right now. Try again in a moment.`);
-      const ok = await ask(`Close your ${p.pos > 0 ? "long" : "short"}?`, [
-        h("p", {}, `This ${out === 1 ? "buys" : "sells"} ${u.amt(qty)} ${u.sym} right away, at ${u.price(o.limit)} tUSD or better.`),
-        o.filled < qty ? h("p", { class: "muted small" }, `About ${u.amt(o.filled)} ${u.sym} can trade right now. The rest stays open.`) : null], { confirm: "Close position" });
-      if (!ok) return;
-      toast(await placeOrder({ side: out, limit: o.limit, qty, rest: false, market: true, fut: p.market, reduce: true }), "ok");
-      await refresh();
-      draw();
-    } catch (e) { toast(e.message, "bad"); }
+  const { close, reverse, closeAll } = closingOf({ h, api, ask, modal, toast, placeOrder, fee, den,
+    market: (id) => ({ u: contracts(byId(id)) }), now: () => F.data?.account?.positions || [], state: () => ({ acct: account(), quotes: quotes() }),
+    done: async () => { await refresh(); draw(); } });
+
+  // keepStops places the stops of an order that is to open a position again, after a new order took its
+  // place: the exchange drops them together with the old one (editOrder in app.js).
+  const stopsFor = (o) => (o.fut && !o.reduce ? stopsOf(loadOrders(), o.fut, o.side === 1 ? 1 : -1) : []);
+  async function keepStops(o, stops, was, now) {
+    if (!stops.length) return;
+    const states = await api(`api/op/v1/orders?seq=${stops.map((x) => x.o.seq).join(",")}`);
+    const again = lostStops(stops, states, { was, now, pos: F.data?.account?.positions.find((x) => x.market === o.fut)?.pos || 0 });
+    if (again.length) await protect(o.side === 1 ? 1 : -1, byId(o.fut), again, "order is changed");
   }
 
   const signed = (v) => `${v > 0n ? "+" : ""}${tusd((BigInt(v) / 10000n) * 10000n)}`;
@@ -368,13 +451,22 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
     return h("p", { class: "note info", id: "unproven" }, `Your latest trades are agreed and wait for their proof. The last published batch still shows ${ids.map(say).join(" and ")}.`);
   }
 
+  // fundingCell is what a position has paid or got as funding, as far as its trades are settled.
+  function fundingCell(p) {
+    const open = S.pnl?.index === S.account?.index ? S.pnl?.open?.[p.market] : null, m = F.data.markets.find((x) => x.id === p.market);
+    if (!open || !m || open.pos > 0 !== p.pos > 0) return h("td", { class: "num" }, "–");
+    const got = -owed(open, m.fund);
+    return h("td", { class: `num ${got < 0n ? "loss" : got > 0n ? "gain" : ""}` }, `${got > 0n ? "+" : ""}${tusd((got / 100n) * 100n)} tUSD`);
+  }
+
   function positions() {
     const a = F.data?.account, list = a?.positions || [];
     const acct = account(), q = quotes();
-    return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your positions")),
+    return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your positions"),
+      list.length > 1 ? h("button", { class: "btn-link small", type: "button", onclick: closeAll }, "Close all") : null),
       list.length ? h("div", { class: "table-wrap" }, h("table", { id: "positions" },
         h("tr", {}, h("th", {}, "Position"), h("th", { class: "num" }, "Size"), h("th", { class: "num" }, "Opened at"), h("th", { class: "num" }, "Price now"),
-          h("th", { class: "num" }, "Gain or loss"), h("th", { class: "num" }, "Exchange closes near"), h("th", {})),
+          h("th", { class: "num" }, "Gain or loss"), h("th", { class: "num" }, "Funding"), h("th", { class: "num" }, "Exchange closes near"), h("th", {})),
         list.flatMap((p) => {
           const u = contracts(byId(p.market)), stop = closingPrice(acct, q, p.market);
           return [h("tr", {},
@@ -382,8 +474,10 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
             h("td", { class: "num" }, `${u.amt(Math.abs(p.pos))} ${u.sym}`),
             h("td", { class: "num" }, p.entry ? u.price(p.entry) : "–"), h("td", { class: "num" }, u.price(q.get(p.market).mark)),
             h("td", { class: `num ${!p.entry ? "" : p.pnl < 0 ? "loss" : "gain"}` }, p.entry ? `${signed(BigInt(p.pnl))} tUSD` : "–"),
+            fundingCell(p),
             h("td", { class: "num" }, stop ? u.price(stop) : "–"),
-            h("td", {}, h("button", { class: "btn-link small", type: "button", onclick: () => close(p) }, "Close"))), stopsLine(p, u)];
+            h("td", {}, h("button", { class: "btn-link small", type: "button", "data-say": "Close position", onclick: () => close(p) }, "Close"), " ",
+              h("button", { class: "btn-link small", type: "button", onclick: () => reverse(p) }, "Reverse"))), stopsLine(p, u)];
         }))) : h("div", { class: "empty" }, "No open positions."),
       unproven(a),
       a?.closed.length ? h("div", {}, h("h3", { class: "mt" }, "Closed by the exchange"),
@@ -405,6 +499,16 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
   }
 
   // margin is what the warnings go by; null without an account or prices.
+  // lines are an open position's prices for the chart: where it was opened, and where the exchange closes it.
+  function lines(market) {
+    const p = F.data?.account?.positions.find((x) => x.market === market);
+    if (!p) return [];
+    const u = contracts(byId(market)), stop = closingPrice(account(), quotes(), market), out = [];
+    if (p.entry) out.push({ price: p.entry, text: `Your ${p.pos > 0 ? "long" : "short"}, ${u.amt(Math.abs(p.pos))} ${u.sym}`, cls: p.pos > 0 ? "buy" : "sell" });
+    if (stop) out.push({ price: Number(stop), text: "The exchange closes it near here", cls: "warn" });
+    return out;
+  }
+
   const margin = () => (F.data?.account ? marginOf(account(), quotes()) : null);
 
   // messages lists what the compliance desk has sent to this account, if there is a desk.
@@ -429,6 +533,9 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
       h("div", { class: "moves" }, [[-1000, "−10%"], [-500, "−5%"], [500, "+5%"], [1000, "+10%"]].map(([bps, label]) => h("button", { class: "btn btn-ghost", type: "button", onclick: go(bps) }, label))));
   }
 
+  // tabs are the markets one press away: all of them if they are few. The list has the others.
+  const tabs = (m) => (markets().length <= 5 ? markets() : [...new Set([m, ...markets()])].slice(0, 5));
+
   function view() {
     if (!markets().length) return h("div", {}, h("h1", {}, "Futures"), h("div", { class: "note info" }, "Futures are not open on this exchange."));
     const m = now(), u = contracts(m);
@@ -438,11 +545,13 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
       needAccount(),
       F.data?.note ? h("div", { class: "note warn mt" }, F.data.note) : null,
       F.data?.markets.find((x) => x.id === m.id)?.open === false ? h("div", { class: "note warn mt" }, `${m.symbol} futures take only orders that make a position smaller right now.`) : null,
-      h("div", { class: "seg wide-tabs mt", role: "tablist" }, markets().map((x) => pick("", x.id === m.id, x.symbol + (F.data ? `  ${contracts(x).price(quotes().get(x.id).mark)}` : ""), () => choose(x.id)))),
+      bar(m.id),
+      h("div", { class: "seg wide-tabs mt", role: "tablist" }, tabs(m).map((x) => pick("", x.id === m.id, x.symbol + (F.data ? `  ${contracts(x).price(quotes().get(x.id).mark)}` : ""), () => choose(x.id)))),
       chart.view(m.id, u),
       h("div", { class: "trade-grid mt" }, bookCard(m, u), ticket(m, u), h("div", { class: "stack" }, marginCard(), mover(m))),
       h("div", { class: "mt" }, positions()),
       messages(),
+      programs(),
       h("div", { class: "mt" }, myOrders(true)));
   }
 
@@ -455,5 +564,5 @@ export function futuresPage({ h, S, tusd, api, post, toast, ask, draw, needAccou
     }
   }
 
-  return { view, refresh, money, margin, tell, positions, positionsNow: () => F.data?.account?.positions, market: () => now()?.id ?? null };
+  return { choose, lines, marketsNow: () => F.data?.markets, view, refresh, forget, money, margin, tell, positions, stopsFor, keepStops, positionsNow: () => F.data?.account?.positions, market: () => now()?.id ?? null };
 }

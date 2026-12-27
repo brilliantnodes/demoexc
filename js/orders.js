@@ -7,6 +7,8 @@ import { describe as describeReceipt } from "./receipts.js";
 const sum = (fills) => (fills || []).reduce((s, f) => s + f.qty, 0);
 const total = (o) => (o.book ? o.book.filled : sum(o.fills));
 const BY_OWNER = "cancelled by its owner";
+const WITH_ORDER = "the order it was for is gone"; // a stop whose order never opened a position
+const EXPECTED = [BY_OWNER, WITH_ORDER]; // the trader took that one back, so this is no news
 
 // waiting lists the orders to ask about: accepted, rested, and not yet settled for good. Numbers
 // from before an operator started counting afresh are left out, as in receipts.js.
@@ -38,7 +40,7 @@ export function applyStates(orders, states, asked, settled) {
     o.peak = Math.max(o.peak || 0, before, o.book.filled);
     if (o.book.batch && o.book.batch <= settled) o.final = true;
     if (o.book.filled !== before) news.push({ o, good: o.book.filled > before });
-    else if (o.book.state === "ended" && was !== "ended" && !o.cancelled && o.book.reason !== BY_OWNER) news.push({ o, good: false });
+    else if (o.book.state === "ended" && was !== "ended" && !o.cancelled && !EXPECTED.includes(o.book.reason)) news.push({ o, good: false });
   }
   return news;
 }
@@ -57,6 +59,7 @@ export function describe(o, amt, sym = "ZCD") {
   else if (o.cancelled || (state === "ended" && reason === BY_OWNER)) result = now ? `Cancelled, ${amt(now)} filled` : "Cancelled";
   else if (state === "held") result = now ? `${part}, the rest waits for its price` : "Waits for its price";
   else if (state === "resting") result = now ? `${part}, the rest is in the book` : "In the book";
+  else if (state === "ended" && reason === WITH_ORDER) result = now ? part : "Cancelled with its order";
   else if (state === "ended") {
     result = now ? part : "Removed, nothing traded";
     notes.push(`${now ? "The rest" : "It"} was removed from the book: ${words(reason, o)}.`);
