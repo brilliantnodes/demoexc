@@ -2,6 +2,7 @@
 // favourites and price alerts. Everything it shows is public.
 import { change, short } from "./chart.js";
 import { fundingDialog, hourly, rate, who, yearly } from "./funding.js";
+import { daysPath, dayWords } from "./settings.js";
 import { stepper } from "./stepper.js";
 
 const FRESH = 8000; // milliseconds between two looks, unless a price alert waits
@@ -26,7 +27,7 @@ export function order(rows, by, down) {
 // marketInfo is built out of what app.js hands it: unitOf(market) says how a market's prices read (0 is the
 // coin), futures is futures.js, and pick(market) goes to one.
 export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pick, prefs, alerts, phone }) {
-  const I = { days: [], funding: [], at: 0, tab: "all", text: "", by: "volume", down: true, open: false };
+  const I = { days: [], words: dayWords(), funding: [], at: 0, tab: "all", text: "", by: "volume", down: true, open: false };
   const showFunding = fundingDialog({ h, api, modal, toast });
   const list = () => S.cfg.futures || [];
   const line = (m) => futures.marketsNow()?.find((x) => x.id === m) || null;
@@ -41,13 +42,14 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
     const wait = book().list().length ? 2000 : FRESH;
     if (Date.now() - I.at < wait) return;
     I.at = Date.now();
-    const [days, funding] = await Promise.all([api("api/op/v1/days").catch(() => null), list().length ? api("api/op/v1/funding").catch(() => null) : null]);
-    if (days) I.days = days;
+    const { day } = prefs.get();
+    const [days, funding] = await Promise.all([api(daysPath(day)).catch(() => null), list().length ? api("api/op/v1/funding").catch(() => null) : null]);
+    if (days) Object.assign(I, { days, words: dayWords(day) });
     if (funding) I.funding = funding;
     for (const a of book().due(price)) {
       const u = unitOf(a.market), text = `${name(a.market)} is ${a.above ? "at or above" : "at or below"} ${u.price(a.at)} tUSD.`;
       toast(`Price alert: ${text}`, "ok");
-      alerts.tell("price", text);
+      alerts.tell("price", text, "prices");
       phone.done(a);
     }
     if (I.open) fillList();
@@ -85,7 +87,7 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
       h("td", { class: "num" }, dollars(r.volume)), h("td", { class: "num" }, r.oi === null ? "–" : dollars(r.oi)), h("td", { class: "num" }, hourly(r.funding))); }) :
       [h("tr", {}, h("td", { colspan: 7, class: "empty" }, I.tab === "stars" && !I.text ? "Press the star beside a market to keep it here." : "No market matches."))]));
     if (focus) body.querySelector(`[data-m="${focus}"]`)?.focus();
-    heads.replaceChildren(h("th", {}), ...[["name", "Market"], ["price", "Price"], ["move", "24 h"], ["volume", "Volume, 24 h"], ["oi", "Open interest"], ["funding", "Funding, 1 h"]].map(([by, label]) =>
+    heads.replaceChildren(h("th", {}), ...[["name", "Market"], ["price", "Price"], ["move", I.words.head], ["volume", I.words.volume], ["oi", "Open interest"], ["funding", "Funding, 1 h"]].map(([by, label]) =>
       h("th", { class: by === "name" ? "" : "num", "aria-sort": I.by === by ? (I.down ? "descending" : "ascending") : null },
         h("button", { type: "button", class: "sorter", onclick: () => { I.down = I.by === by ? !I.down : by !== "name"; I.by = by; fillList(); } }, label, I.by === by ? (I.down ? " ↓" : " ↑") : ""))));
   }
@@ -166,5 +168,8 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
       h("button", { class: "btn-link small", type: "button", onclick: () => askAlert(m) }, many ? `Price alerts (${many})` : "Price alert"), tools);
   }
 
-  return { refresh, bar, open, price };
+  // again reads everything anew, because the day it counts is another one now.
+  const again = () => { I.at = 0; return refresh(); };
+
+  return { refresh, again, bar, open, price, alertFor: askAlert };
 }

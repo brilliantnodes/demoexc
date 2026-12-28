@@ -5,7 +5,11 @@
 //   {0} {1} …  a value: an amount, a name, or a text that has a translation of its own
 //   <>         an element inside the sentence, such as a link. Its own text is a text of its own.
 // Where one English word has two meanings, the element says which text to look up: data-say="Close position".
+// An element marked data-both is a warning that must not be misread: its English stands under the translation.
 
+// Each has a file js/lang/<code>.js, loaded when the language is chosen. es and zh have every text of the page;
+// in the others a text may be missing, and is then shown in English.
+const TRANSLATED = [["es", "Español"], ["zh", "中文"], ["ru", "Русский"], ["fr", "Français"], ["de", "Deutsch"], ["pt", "Português (Brasil)"], ["tr", "Türkçe"], ["uk", "Українська"], ["ja", "日本語"], ["ko", "한국어"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt"], ["hi", "हिन्दी"], ["th", "ไทย"], ["ha", "Hausa"]];
 export const LANGUAGES = [["en", "English"]];
 
 const MARKS = ["title", "aria-label", "placeholder"];
@@ -31,7 +35,7 @@ export function speaker({ words, months, joint = " ", stop = "." }) {
 
   const date = (t) => {
     const m = DATE.exec(t);
-    return m && months(m[1], MONTHS.replace("?", "").split("|").findIndex((x) => m[2].startsWith(x.slice(0, 3))), m[3]?.trim()) + t.slice(m[0].length);
+    return m && months(m[1], MONTHS.replace("?", "").split("|").findIndex((x) => m[2].startsWith(x.slice(0, 3))), m[3]?.trim()) + (joint ? t.slice(m[0].length) : t.slice(m[0].length).replace(/^, /, " "));
   };
 
   // whole translates a text as one piece. A reason the page made a sentence of has a full stop more than its text.
@@ -39,7 +43,7 @@ export function speaker({ words, months, joint = " ", stop = "." }) {
     const to = piece(t, deep);
     if (to !== null || !/[^.]\.$/.test(t)) return to;
     const bare = piece(t.slice(0, -1), deep, true);
-    return bare === null || /[.。!?]$/.test(bare) ? bare : bare + stop;
+    return bare === null || /[.。।!?]$/.test(bare) ? bare : bare + stop;
   }
 
   function piece(t, deep, strict) {
@@ -65,7 +69,8 @@ export function speaker({ words, months, joint = " ", stop = "." }) {
         if (/<>|[.!?] |\.$/.test(v)) fits = false;
       });
       if (!sure && (!fits || loose)) continue;
-      const out = f.to.replace(HOLE, (_, n) => got[n] ?? "");
+      let out = f.to.replace(HOLE, (_, n) => got[n] ?? "");
+      if (!joint) out = out.replace(/([。！？]) (?=\P{ASCII})/gu, "$1"); // a sentence that stood in a value
       if (sure) return out;
       loose = out;
     }
@@ -125,6 +130,10 @@ export function speaker({ words, months, joint = " ", stop = "." }) {
 // spaced gives a translation the spaces its English had at the ends: they separate it from what stands beside it.
 const spaced = (from, to) => /^\s*/.exec(from)[0] + to + /\s*$/.exec(from)[0];
 
+// beside does so at the two ends of a sentence with elements. Next to an element the translation says itself whether there
+// is a space: "Read <> first." is "먼저 <>를 읽으세요." in Korean.
+const beside = (from, to, first, last) => (to.trim() ? (first ? /^\s*/.exec(from)[0] + to.trimStart() : to).replace(/\s*$/, (end) => (last ? /\s*$/.exec(from)[0] : end)) : from);
+
 // runs lists what an element holds directly: an array of text nodes that stand together, or null for an element.
 function runs(el) {
   const out = [];
@@ -158,7 +167,7 @@ export function translation({ doc = globalThis.document, load = (code) => import
       list.forEach((r, i) => { if (r) between[between.length - 1] = i; else between.push(null); });
       const parts = said?.split("<>") || [];
       if (parts.length === between.length && between.every((i, k) => i !== null || !parts[k].trim())) {
-        between.forEach((i, k) => { if (i !== null) set(i, spaced(src[i].join(""), parts[k].trim())); });
+        between.forEach((i, k) => { if (i !== null) set(i, beside(src[i].join(""), parts[k], !k, k === parts.length - 1)); });
         return;
       }
     }
@@ -181,11 +190,20 @@ export function translation({ doc = globalThis.document, load = (code) => import
     }
   }
 
+  // both keeps the English of a warning with it; css/language.css shows it.
+  const source = (n) => (n.nodeType === 3 ? english(n) : n.nodeType === 1 ? [...n.childNodes].map(source).join("") : "");
+  function both(el) {
+    const src = say ? source(el).replace(/\s+/g, " ").trim() : "";
+    if (!src) el.removeAttribute("data-english");
+    else if (el.dataset.english !== src) el.dataset.english = src;
+  }
+
   function under(el) {
     if (el.closest(LEAVE)) return;
     texted(el);
     marked(el);
     for (const c of el.children) under(c);
+    if (el.hasAttribute("data-both")) both(el);
   }
 
   const watch = globalThis.MutationObserver && new MutationObserver((list) => {
@@ -197,7 +215,7 @@ export function translation({ doc = globalThis.document, load = (code) => import
     }
     const here = (el) => el.nodeType === 1 && el.isConnected;
     for (const el of whole) if (here(el) && !whole.has(el.parentNode)) under(el);
-    for (const el of own) if (here(el) && !whole.has(el) && !el.closest(LEAVE)) texted(el);
+    for (const el of own) if (here(el) && !whole.has(el) && !el.closest(LEAVE)) { texted(el); const box = el.closest("[data-both]"); if (box) both(box); }
     for (const el of attr) if (here(el) && !el.closest(LEAVE)) marked(el);
     watch.takeRecords(); // what was just written here
   });

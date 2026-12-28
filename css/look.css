@@ -22,9 +22,16 @@
   --buy-2: #dcf6ea;
   --buy-fill: #087f58;
   --ok: #077a55;
+  --ok-2: #dcf6ea;
   --sell: #cb2145;
   --sell-2: #ffe6eb;
   --sell-fill: #d42a4a;
+  --bad: #cb2145;
+  --bad-2: #ffe6eb;
+  --buy-bar: 20, 200, 140; /* the bars of the order book and the shadows of the buttons, in red, green, blue */
+  --sell-bar: 255, 72, 110;
+  --buy-shade: 8, 127, 88;
+  --sell-shade: 212, 42, 74;
   --warn: #9a5600;
   --warn-2: #fff2d9;
   --soft: #faf9ff;
@@ -58,6 +65,9 @@
   --warn: #ffc05c;
   --warn-2: #392910;
   --ok: #38dca2;
+  --ok-2: #0e382d;
+  --bad: #ff7089;
+  --bad-2: #421a2a;
   --field: #181c31;
   --soft: #161a2f;
   --sunk: #0c0f1d;
@@ -75,7 +85,7 @@
   --sheen: linear-gradient(180deg, rgba(171, 147, 255, .055), rgba(171, 147, 255, 0) 130px);
 }
 /* The bar, the menu and the hero are dark in both, as the logo's own ground is. */
-.devbar, .top, .side, .hero, #worth .tile:first-child {
+.devbar, .top, .side, .foot, .hero, #worth .tile:first-child {
   color-scheme: dark;
   --card: #0b0d18;
   --ink: #f2f3fd;
@@ -92,6 +102,8 @@
   --warn-2: #33260f;
   --buy: #45e0aa;
   --sell: #ff7d94;
+  --ok: #45e0aa;
+  --bad: #ff7d94;
 }
 
 /* ---------------------------------------------------------------- page */
@@ -142,16 +154,25 @@ h2 { font-weight: 650; letter-spacing: -.02em; }
 .side a:nth-child(11) { --hue: #d77bcf; }
 .side a:nth-child(12) { --hue: #e677c3; }
 
+.foot { background: radial-gradient(700px 260px at 100% 100%, rgba(139, 92, 246, .16), transparent 75%), #0b0d18; color: var(--ink-2); }
+.foot::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: var(--zy); opacity: .55; }
+.foot h2 { color: var(--ink); font-weight: 600; letter-spacing: -.01em; }
+.foot li a, .foot-value { color: var(--ink-2); }
+.foot li a:hover, .foot-choices button:hover .foot-value { color: #fff; }
+.foot-name, .foot-end, .foot-community p { color: var(--ink-3); }
+
 /* ---------------------------------------------------------------- the first page */
 .hero { position: relative; isolation: isolate; overflow: hidden; margin-bottom: 22px; padding: 46px 40px 48px; border: 1px solid #25234a; border-radius: 22px; color: var(--ink);
   background: radial-gradient(700px 380px at 88% 20%, rgba(139, 92, 246, .38), transparent 70%), radial-gradient(520px 300px at 58% 110%, rgba(110, 231, 255, .16), transparent 70%), #0a0c17;
   box-shadow: 0 18px 50px rgba(48, 28, 120, .22); }
 .hero::before, .hero::after { content: ""; position: absolute; z-index: -1; inset: -20px -60px -20px -60px; background: url("../img/waves.svg") right center / cover no-repeat;
   -webkit-mask-image: linear-gradient(90deg, transparent 40%, #000 72%); mask-image: linear-gradient(90deg, transparent 40%, #000 72%);
-  animation: sway 13s ease-in-out infinite alternate; animation-delay: var(--since, 0s); }
+  animation: sway 13s steps(136) infinite alternate; animation-delay: var(--since, 0s); }
 .hero::before { background-image: url("../img/ripples.svg"); opacity: .5; animation-duration: 21s; animation-direction: alternate-reverse; }
 .hero h1 { font-size: clamp(29px, 3.6vw, 46px); line-height: 1.1; max-width: 10.5em; }
 .hero .lead { margin: 16px 0 0; max-width: 31em; font-size: 16px; }
+/* Ten steps of half a pixel a second look like flowing and cost less than half of sixty pictures a second. Those kept a computer
+   with two processors and no graphics card so busy that the rest of the page waited: passkey.cjs took 73 s there, 33 s without them. */
 @keyframes sway { from { transform: translateX(-34px); } to { transform: translateX(34px); } }
 
 .step { transition: border-color .15s, transform .15s; }
@@ -176,8 +197,8 @@ h2 { font-weight: 650; letter-spacing: -.02em; }
 /* ---------------------------------------------------------------- buttons and fields */
 .btn { transition: filter .12s, transform .08s, box-shadow .15s; }
 .btn:not(.btn-ghost, .btn-buy, .btn-sell, .btn-warn, .btn-link) { background: var(--zy-fill); box-shadow: 0 6px 18px rgba(106, 55, 230, .26); }
-.btn-buy { background: var(--buy-grad); box-shadow: 0 6px 18px rgba(8, 127, 88, .26); }
-.btn-sell { background: var(--sell-grad); box-shadow: 0 6px 18px rgba(212, 42, 74, .24); }
+.btn-buy { background: var(--buy-grad); box-shadow: 0 6px 18px rgba(var(--buy-shade), .26); }
+.btn-sell { background: var(--sell-grad); box-shadow: 0 6px 18px rgba(var(--sell-shade), .24); }
 .btn:disabled { box-shadow: none; }
 .btn-ghost:hover:not(:disabled) { border-color: var(--accent); }
 .seg button { transition: background .12s, color .12s; }
@@ -203,8 +224,8 @@ h2 { font-weight: 650; letter-spacing: -.02em; }
 
 /* ---------------------------------------------------------------- chart and book */
 .book .row .bar { border-radius: 5px 0 0 5px; }
-.book .ask .bar { background: linear-gradient(270deg, rgba(255, 72, 110, .30), rgba(255, 72, 110, .08)); }
-.book .bid .bar { background: linear-gradient(270deg, rgba(20, 200, 140, .32), rgba(20, 200, 140, .08)); }
+.book .ask .bar { background: linear-gradient(270deg, rgba(var(--sell-bar), .30), rgba(var(--sell-bar), .08)); }
+.book .bid .bar { background: linear-gradient(270deg, rgba(var(--buy-bar), .32), rgba(var(--buy-bar), .08)); }
 .chart .last { stroke: var(--accent); }
 .chart rect.tag { fill: var(--accent-fill); }
 .chart text.tag { fill: #fff; }
@@ -213,7 +234,9 @@ h2 { font-weight: 650; letter-spacing: -.02em; }
 .chart .worth-fill { fill: url(#zyFill) var(--accent); opacity: 1; }
 
 /* ---------------------------------------------------------------- windows */
-.modal-wrap { background: rgba(8, 9, 22, .58); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+/* No blur of the page behind a window: without a graphics card the browser works it out anew for every picture, while the waves
+   move or the wheel turns, and draws 14 a second instead of 60. */
+.modal-wrap { background: rgba(8, 9, 22, .68); }
 .modal { background: linear-gradient(var(--field), var(--field)) padding-box, var(--zy) border-box; border: 2px solid transparent; }
 
 @media (min-width: 821px) {

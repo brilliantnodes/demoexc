@@ -48,7 +48,21 @@ export function phoneAlerts({ h, S, post, modal, toast, prefs, book, unlock, sig
 
   // ---------------------------------------------------------------- this browser
 
-  const worker = async () => { await nav.serviceWorker.register("sw.js"); return nav.serviceWorker.ready; };
+  // The helper gets a part of the address where no page is, so that it can never stand between the page and the server
+  // (specs/site-checker.md).
+  const HELPER = "alerts/";
+  async function helper() {
+    const reg = await nav.serviceWorker.getRegistration(HELPER);
+    if (!reg || new URL(reg.scope).pathname.endsWith(`/${HELPER}`)) return reg;
+    await reg.unregister(); // of a version of the page before 28 December 2026, for the whole address
+    return null;
+  }
+  async function worker() {
+    const reg = await nav.serviceWorker.register("sw.js", { scope: HELPER });
+    const w = reg.active || reg.waiting || reg.installing;
+    if (w && w.state !== "activated") await new Promise((go) => { w.addEventListener("statechange", () => ["activated", "redundant"].includes(w.state) && go()); });
+    return reg;
+  }
 
   // subscribe asks the browser for its right to show messages and for an address to send them to. It has to start
   // straight from a click.
@@ -75,7 +89,7 @@ export function phoneAlerts({ h, S, post, modal, toast, prefs, book, unlock, sig
     if (hinder(win)) return;
     A.lang = prefs.get().lang;
     try {
-      A.sub = await (await nav.serviceWorker.getRegistration())?.pushManager.getSubscription() || null;
+      A.sub = await (await helper())?.pushManager.getSubscription() || null;
       if (A.sub && same(new Uint8Array(A.sub.options.applicationServerKey || []), bytes(S.cfg.alerts))) A.here = await own({ lang: A.lang });
     } catch { return; } // no answer is no news
     if (accounts().length) { A.want = A.here.want; return; }
@@ -279,11 +293,8 @@ export function phoneAlerts({ h, S, post, modal, toast, prefs, book, unlock, sig
         about(), limits()));
   }
 
-  // entry is the line in the window of settings.
-  const entry = (close) => (offered() ? h("div", { class: "field" }, h("span", { class: "label" }, "On your phone, or with the page closed"),
-    button("btn btn-ghost", "Alerts with the page closed", () => { if (S.box) return open(); close(); win.location.hash = "#/phone"; })) : null);
   // atHome: opened from a phone's Home Screen, where there is no trading key.
   const atHome = () => offered() && !S.box && (nav.standalone === true || win.matchMedia?.("(display-mode: standalone)").matches);
 
-  return { begin, open, view, entry, atHome, offered, on, far, drop, done, reaches, others, look };
+  return { begin, end, open, view, atHome, offered, on, far, drop, done, reaches, others, look };
 }

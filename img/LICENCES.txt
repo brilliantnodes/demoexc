@@ -14,4 +14,6 @@ zcd-coin.svg      The ZCD coin, as Zycord's own wallet draws it: gitlab.com/zyco
 waves.svg         Backgrounds drawn for this page.
 ripples.svg
 
+The marks of Discord, Telegram and GitLab at the foot of the page (js/footer.js) are from simple-icons 16.42.0, CC0-1.0.
+
 These licences cover the drawings. They say nothing about using the logo as a brand.

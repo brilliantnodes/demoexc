@@ -15,8 +15,8 @@ const at = (ms) => clock.format(new Date(ms)), soon = (ms) => (ms - Date.now() <
 const plain = (t) => t.replace(/,/g, "");
 
 // advanced builds both. `run` is the runner, unitOf(fut) says how a market's amounts and prices read, `limits()`
-// gives the exchange's smallest order in quote units, `unlock` asks for the trading key, `draw` draws the page.
-export function advanced({ h, clock, toast, run, unitOf, tusd, limits, unlock, draw }) {
+// gives the exchange's smallest order in quote units, `sure` asks once more if the trader wants that, `unlock` asks for the trading key, `draw` draws the page.
+export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unlock, draw }) {
   const A = { kind: SCALE, amount: "", from: "", to: "", n: "5", skew: 1, only: true, minutes: "30", vary: false, worst: "", dist: "2", reduce: false, market: null, end: { choice: "", text: "" } };
   const micro = (v) => `${tusd((BigInt(v) / 10000n) * 10000n)} tUSD`;
 
@@ -32,7 +32,7 @@ export function advanced({ h, clock, toast, run, unitOf, tusd, limits, unlock, d
     const closes = !!pos && pos > 0n !== buy; // this side makes the open position smaller
     if (!closes) A.reduce = false;
     let amount, err, most = 0n, order = null;
-    const end = endField(h, A.end, { now: clock }); // for the orders of a scale, which wait in the book
+    const end = endField(h, A.end, { now: clock, changed: () => update() }); // for the orders of a scale, which wait in the book
     const sum = h("dl", { class: "kv sum" });
     const line = (k, v) => sum.append(h("dt", {}, k), h("dd", {}, v));
     const levels = () => { const b = c.book(); return { own: (buy ? b?.bids : b?.asks)?.[0]?.price, other: (buy ? b?.asks : b?.bids)?.[0]?.price }; };
@@ -139,6 +139,8 @@ export function advanced({ h, clock, toast, run, unitOf, tusd, limits, unlock, d
       }
       const p = order, { until, bad } = p.kind === SCALE ? end.read() : { until: 0 };
       if (bad) { err.textContent = bad; return; }
+      const ends = alone[p.kind]; // what happens when the page is closed
+      if (!(await sure("more", `${names[p.kind]}?`, [sum.cloneNode(true), ends ? h("p", { class: "hint" }, `This runs in this page: keep it open and your trading key unlocked. ${ends}`) : null], { confirm: names[p.kind] }))) return;
       try {
         await unlock();
         if (p.kind === SCALE) {

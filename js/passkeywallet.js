@@ -90,7 +90,7 @@ export async function unwrap(box, secret) {
 // ---------------------------------------------------------------- the WebAssembly program
 
 let ready = null;
-function program() {
+export function program() {
   ready ||= (async () => {
     if (typeof Go === "undefined") throw new Error("wasm_exec.js did not load");
     const resp = await fetch("build/zywallet.wasm.gz");
@@ -106,7 +106,7 @@ function program() {
   return ready;
 }
 
-function got(out) {
+export function got(out) {
   if (out instanceof Uint8Array) return out;
   const v = JSON.parse(out);
   if (v.error) throw new Error(`${v.error[0].toUpperCase()}${v.error.slice(1).replace(/\.$/, "")}.`);
@@ -116,7 +116,7 @@ function got(out) {
 // ---------------------------------------------------------------- what a step does, in words
 
 // SAYS has a title and a sentence for every step the wallet knows; amounts, accounts and addresses are lines below them.
-const SAYS = {
+export const SAYS = {
   register: ["Open your account", "The exchange opens an account for this trading key. This wallet becomes its owner for good."],
   deposit: ["Deposit ZCD", "The coins go from this wallet into your account at the exchange."],
   "deposit-token": ["Deposit dollars", "The dollars go from this wallet into your account at the exchange."],
@@ -170,7 +170,7 @@ export const cleanWords = (text) => String(text ?? "").toLowerCase().replace(/[^
 // ---------------------------------------------------------------- the wallet on the page
 
 // passkeyWallet builds it out of what app.js hands it.
-export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, coins, seal, keep, signedIn, signedOut, store = globalThis.localStorage }) {
+export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, coins, seal, keep, phrase, signedIn, signedOut, store = globalThis.localStorage }) {
   const V = { rec: undefined, setup: null, holds: null, at: 0, next: null, made: null };
   const rec = () => {
     if (V.rec === undefined) try { V.rec = JSON.parse(store.getItem(STORE) || "null"); } catch { V.rec = null; }
@@ -263,7 +263,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
     const no = obstacle();
     if (no) { toast(no, "bad"); return; }
     const go = (f) => () => { m.close(); f().catch((e) => { toast(e.message, "bad"); draw(); }); };
-    const m = modal(h("h2", {}, "Sign in with a passkey"),
+    const m = modal(h("h2", {}, "Sign in with a passkey"), phrase.strip(),
       h("p", {}, "This page can be your wallet. Your fingerprint, face or PIN opens it. No name, no e-mail address, no password."),
       h("div", { class: "choices" },
         h("button", { class: "btn btn-lg", type: "button", id: "passkeyNew", onclick: go(create) }, "Make a new wallet"),
@@ -293,7 +293,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
   async function create() {
     if (!(await ask("Only you can open this wallet", [
       h("p", {}, "The exchange does not know your key and cannot restore it. You get 24 words. With them you open the wallet on any device."),
-      h("div", { class: "note warn" }, h("div", {}, h("b", {}, "If you lose the device and the words, the money is gone. "), "Have paper and a pen ready."))], { confirm: "Go on" }))) return;
+      h("div", { class: "note warn" }, h("div", { "data-both": "" }, h("b", {}, "If you lose the device and the words, the money is gone. "), "Have paper and a pen ready."))], { confirm: "Go on" }))) return;
     const phone = await where();
     if (phone === null) return;
     let w = busy(phone ? PHONE : "Your browser makes the passkey, and then asks once more to check that it works.");
@@ -333,7 +333,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
       };
       const show = () => {
         const m = modal(h("h2", {}, "Write down these 24 words"),
-          h("p", {}, "On paper, in this order, and keep them where nobody finds them. Whoever has these words has your money. Do not photograph them and do not send them to anybody: nobody from the exchange ever asks for them."),
+          h("p", { "data-both": "" }, "On paper, in this order, and keep them where nobody finds them. Whoever has these words has your money. Do not photograph them and do not send them to anybody: nobody from the exchange ever asks for them."),
           grid(words),
           h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => { m.close(); resolve(false); } }, "Cancel"),
             h("button", { class: "btn", type: "button", id: "wordsWritten", onclick: () => { m.close(); ask3(); } }, "I wrote them down")));
@@ -373,7 +373,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
     const z = await program();
     const k = await new Promise((resolve) => {
       let text, err;
-      const m = modal(h("h2", {}, "Your 24 words"), h("p", { class: "muted" }, "In the right order, with a space between them. They stay in this browser."),
+      const m = modal(h("h2", {}, "Your 24 words"), phrase.strip(), h("p", { class: "muted" }, "In the right order, with a space between them. They stay in this browser."),
         h("label", { class: "field" }, h("span", {}, "Words"), text = h("textarea", { class: "mono", rows: 5, autocomplete: "off", autocapitalize: "none", spellcheck: "false", id: "wordsIn" })),
         err = h("div", { class: "err" }),
         h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => { m.close(); resolve(null); } }, "Cancel"),
@@ -519,14 +519,14 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
       const w = waiting("Use your passkey", "Look around first: nobody else should see the words.");
       let words;
       try { words = await withKey((k, z) => got(z.words(k)).words.split(" ")); } finally { w.close(); }
-      const m = modal(h("h2", {}, "Your 24 words"), h("p", {}, "Whoever has these words has your money. Nobody from the exchange ever asks for them."), grid(words),
+      const m = modal(h("h2", {}, "Your 24 words"), h("p", { "data-both": "" }, "Whoever has these words has your money. Nobody from the exchange ever asks for them."), grid(words),
         h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => m.close() }, "Close")));
     } catch (e) { toast(e.message, "bad"); }
   }
 
   async function remove() {
     if (!(await ask("Remove the wallet from this browser?", [h("p", {}, "Your money stays where it is. To open the wallet again you need your passkey or your 24 words."),
-      h("div", { class: "note warn" }, rec().kind === FROM_PASSKEY ? "Do you have the 24 words on paper? A passkey can be lost with the device." : "On this wallet the passkey alone is not enough afterwards: you need the 24 words.")], { confirm: "Remove", danger: true, typed: "REMOVE" }))) return;
+      h("div", { class: "note warn" }, h("div", { "data-both": "" }, rec().kind === FROM_PASSKEY ? "Do you have the 24 words on paper? A passkey can be lost with the device." : "On this wallet the passkey alone is not enough afterwards: you need the 24 words."))], { confirm: "Remove", danger: true, typed: "REMOVE" }))) return;
     const gone = boxes().map((e) => e.box.x);
     store.removeItem(STORE);
     store.removeItem(WHO);
@@ -541,7 +541,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
     return h("div", { class: "card", id: "ownWallet" },
       h("div", { class: "card-head" }, h("h2", {}, "Your own wallet"), h("span", { class: "pill ok" }, "Opens with your passkey")),
       h("dl", { class: "kv" }, h("dt", {}, "Address"), h("dd", { class: "mono wrap", id: "ownAddress" }, r.address),
-        coins().map((c, i) => [h("dt", {}, c.symbol), h("dd", {}, w ? fmt.fromUnits(i ? w.quote : w.base, c.decimals) : "…")])),
+        coins().map((c, i) => [h("dt", {}, c.symbol), h("dd", {}, w ? S.veil(fmt.fromUnits(i ? w.quote : w.base, c.decimals)) : "…")])),
       live() && w && BigInt(w.base) < 6_000_000n ? h("div", { class: "note warn" }, "Every step on the network costs a little ZCD, and your wallet has too little. Have somebody send ZCD to the address above.") : null,
       h("div", { class: "row-btns mt" }, h("button", { class: "btn btn-ghost", type: "button", onclick: copy }, "Copy address"), h("button", { class: "btn btn-ghost", type: "button", id: "ownSend", onclick: send }, "Send"),
         h("button", { class: "btn-link", type: "button", id: "ownWords", onclick: showWords }, "Show my 24 words"), h("button", { class: "btn-link", type: "button", id: "ownRemove", onclick: remove }, "Remove from this browser")),

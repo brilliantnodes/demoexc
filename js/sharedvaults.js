@@ -130,7 +130,7 @@ export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, l
           h("li", {}, "The leader gets 10% of your profit."),
           h("li", {}, "The leader cannot send the money anywhere. They can still lose it in bad trades.")),
       h("label", { class: "field" }, h("span", {}, "Amount"), h("div", { class: "input" }, amt = h("input", { inputmode: "decimal", placeholder: "0.00", autocomplete: "off", "aria-label": "Amount to pay in", oninput: () => { err.textContent = ""; } }), h("span", { class: "unit" }, c.symbol))),
-      h("p", { class: "hint" }, `There is room for ${usd(free)} ${c.symbol}.`, S.account?.wallet ? ` Your wallet holds ${usd(S.account.wallet.quote)} ${c.symbol}.` : ""),
+      h("p", { class: "hint" }, `There is room for ${usd(free)} ${c.symbol}.`, S.account?.wallet ? ` Your wallet holds ${S.veil(usd(S.account.wallet.quote))} ${c.symbol}.` : ""),
       r.mine ? null : h("label", { class: "check" }, sure = h("input", { type: "checkbox" }), h("span", {}, "I can afford to lose this money.")),
       err = h("div", { class: "err" }),
       h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => m.close() }, "Cancel"), h("button", { class: "btn", type: "button", onclick: go }, "Pay in")));
@@ -208,7 +208,7 @@ export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, l
     const [text, tone] = words[r.state], c = coins(), y = r.you, ways = buttons(r).filter(Boolean);
     const both = (d, z) => (big(z) ? `${zcd(z)} ${c[0].symbol} and ${usd(d)} ${c[1].symbol}` : `${usd(d)} ${c[1].symbol}`);
     return h("div", { class: "card round", "data-round": r.n, "data-state": r.state },
-      h("div", { class: "card-head" }, h("h2", {}, `Round ${r.n + 1}`), h("span", { class: `pill ${tone}` }, text)),
+      h("div", { class: "card-head" }, h("h2", {}, `Round ${r.n + 1}`), h("span", { class: `pill ${tone}`, "data-say": r.state === "trading" ? "Trading now" : null }, text)),
       h("dl", { class: "kv" },
         h("dt", {}, "Leader"), h("dd", {}, leader(r)),
         r.mine ? null : [h("dt", {}, "Their rounds before"), h("dd", {}, past(r))],
@@ -218,9 +218,9 @@ export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, l
         h("dt", {}, "Of that by the leader"), h("dd", {}, `${usd(r.lead, 0)} ${c[1].symbol}`),
         r.has ? [h("dt", {}, "In its account now"), h("dd", {}, both(r.has.quote, r.has.base))] : null,
         r.state === "done" ? [h("dt", {}, "Came back"), h("dd", {}, both(r.back, r.backZcd)), h("dt", {}, "Result after the leader's part"), h("dd", { class: sign(result(r)) }, outcome(r))] : null,
-        big(y.stake) ? [h("dt", {}, "Your money in it"), h("dd", {}, `${usd(y.stake)} ${c[1].symbol}`)] : null,
-        big(y.due) || big(y.dueZcd) ? [h("dt", {}, "Waits for you"), h("dd", {}, both(y.due, y.dueZcd))] : null,
-        big(y.paid) || big(y.paidZcd) ? [h("dt", {}, "Paid to your wallet"), h("dd", {}, both(y.paid, y.paidZcd))] : null),
+        big(y.stake) ? [h("dt", {}, "Your money in it"), h("dd", {}, `${S.veil(usd(y.stake))} ${c[1].symbol}`)] : null,
+        big(y.due) || big(y.dueZcd) ? [h("dt", {}, "Waits for you"), h("dd", {}, S.veil(both(y.due, y.dueZcd)))] : null,
+        big(y.paid) || big(y.paidZcd) ? [h("dt", {}, "Paid to your wallet"), h("dd", {}, S.veil(both(y.paid, y.paidZcd)))] : null),
       r.has && !r.mine ? h("p", { class: "hint" }, "Open positions are not counted here. What counts is what comes back at the end.") : null,
       r.mine && r.state === "trading" && !box(r) ? h("p", { class: "hint" }, "Its trading key is not in this browser. Restore its backup under Accounts to trade.") : null,
       ways.length ? h("div", { class: "row-btns mt" }, ways) : null);
@@ -263,7 +263,7 @@ export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, l
     return h("div", { id: "sharedVaults" },
       h("h1", {}, "Shared vaults"),
       h("p", { class: "lead" }, "One person trades for some days with money that several people paid in. Then everything is closed, and what came back is divided."),
-      h("div", { class: "note warn mb" }, h("div", {}, h("b", {}, "You can lose money, up to all of it. "), "How a leader did before says nothing about the next round.")),
+      h("div", { class: "note warn mb" }, h("div", { "data-both": "" }, h("b", {}, "You can lose money, up to all of it. "), "How a leader did before says nothing about the next round.")),
       d && d.day < 3600 ? h("div", { class: "note info mb" }, h("div", {}, `Everything here is made up: no real leaders, customers or money. A round's day lasts ${span(d.day)}, so that you can try a whole round.`)) : null,
       V.error ? h("div", { class: "note bad mb" }, V.error) : d?.note ? h("div", { class: "note info mb" }, d.note) : null,
       !d ? h("div", { class: "loading" }, "Loading…") : [

@@ -14,7 +14,10 @@
   --sell-2: #fdecee;
   --warn: #b26a00;
   --warn-2: #fff5e0;
-  --ok: #0f9d6b;
+  --ok: #0f9d6b;          /* what went well or badly: not the colours of prices, which the reader can choose */
+  --ok-2: #e6f7f0;
+  --bad: #d6344a;
+  --bad-2: #fdecee;
   --accent-fill: #4f46e5; /* under white text */
   --buy-fill: #0f9d6b;
   --sell-fill: #d6344a;
@@ -60,8 +63,8 @@ a { color: var(--accent); }
 .top-right { margin-left: auto; display: flex; gap: 10px; align-items: center; }
 .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; }
 .pill.net { background: var(--warn-2); color: var(--warn); }
-.pill.ok { background: var(--buy-2); color: var(--buy); }
-.pill.bad { background: var(--sell-2); color: var(--sell); }
+.pill.ok { background: var(--ok-2); color: var(--ok); }
+.pill.bad { background: var(--bad-2); color: var(--bad); }
 .pill.grey { background: var(--sunk); color: var(--ink-2); }
 .pill.blue { background: var(--accent-2); color: var(--accent); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
@@ -125,7 +128,7 @@ label.field > span { display: block; font-size: 13px; font-weight: 600; color: v
 .stepper button + button { border-top: 1px solid var(--line); }
 .stepper button:hover { background: var(--accent-2); color: var(--accent); }
 .stepper button:active { background: var(--press); }
-.err { font-size: 13px; color: var(--sell); margin-top: 6px; }
+.err { font-size: 13px; color: var(--bad); margin-top: 6px; }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--ink-2); margin: 4px 0 14px; cursor: pointer; }
 .check input { margin-top: 3px; accent-color: var(--accent); }
 
@@ -180,7 +183,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .steps { display: grid; gap: 14px; }
 .step { display: grid; grid-template-columns: 44px 1fr auto; gap: 16px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); }
 .step .n { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--sunk); color: var(--ink-2); }
-.step.done .n { background: var(--buy-2); color: var(--buy); }
+.step.done .n { background: var(--ok-2); color: var(--ok); }
 .step.now { border-color: var(--press-2); box-shadow: 0 0 0 3px var(--glow), var(--shadow); }
 .step.now .n { background: var(--accent-fill); color: #fff; }
 .step h3 { margin: 0 0 2px; font-size: 16px; }
@@ -189,8 +192,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .note { border-radius: 12px; padding: 12px 14px; font-size: 14px; display: flex; gap: 10px; align-items: flex-start; }
 .note.info { background: var(--accent-2); color: var(--info-ink); }
 .note.warn { background: var(--warn-2); color: var(--warn-ink); }
-.note.bad { background: var(--sell-2); color: var(--bad-ink); }
-.note.ok { background: var(--buy-2); color: var(--ok-ink); }
+.note.bad { background: var(--bad-2); color: var(--bad-ink); }
+.note.ok { background: var(--ok-2); color: var(--ok-ink); }
 .note b { font-weight: 700; }
 
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); }
@@ -199,8 +202,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tile .sub { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
 .meter { height: 8px; border-radius: 99px; background: var(--sunk); overflow: hidden; margin-top: 10px; }
 .meter > div { height: 100%; background: var(--accent); border-radius: 99px; }
-.meter.ok > div { background: var(--buy); }
-.meter.bad > div { background: var(--sell); }
+.meter.ok > div { background: var(--ok); }
+.meter.bad > div { background: var(--bad); }
 
 .draft-banner { border: 2px dashed #e0a100; background: repeating-linear-gradient(-45deg, var(--draft), var(--draft) 12px, var(--draft-2) 12px, var(--draft-2) 24px); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 18px; color: var(--warn-ink); }
 .draft-banner strong { font-size: 17px; display: block; margin-bottom: 2px; }
@@ -334,7 +337,7 @@ select.coin:focus-visible { outline: none; border-color: var(--accent); box-shad
 @media (max-width: 760px) { #mytrades :is(th, td):is(:nth-child(4), :nth-child(5)) { display: none; } .dl-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .dl-row .field:nth-child(3), .dl-row .btn { grid-column: 1 / -1; } }
 
 /* Fees: what counts for the trader. */
-tr.mine td { background: var(--buy-2); font-weight: 600; }
+tr.mine td { background: var(--ok-2); font-weight: 600; }
 .input .btn-link { padding: 0 12px; white-space: nowrap; }
 
 /* The size slider (js/sizebar.js). */

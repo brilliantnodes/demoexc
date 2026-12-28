@@ -1,0 +1,15 @@
+/* "Check it yourself" (js/checkpage.js). */
+.kv.longs { grid-template-columns: minmax(96px, auto) minmax(0, 1fr); }
+#checkHolds ul, #checkOwes ul, #checkProof ul, #checkOwn ul { margin: 0 0 12px; padding-left: 18px; }
+#checkHolds li, #checkOwes li, #checkProof li, #checkOwn li { margin-bottom: 4px; }
+#checkOwes th.num { text-transform: none; }
+#checkAlone pre.cli { margin: 0 0 6px; }
+#checkAlone .step-by { margin-top: 18px; }
+#checkAlone code { overflow-wrap: anywhere; }
+.check-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.check-card > div { flex: 1 1 320px; }
+.check-card :is(h2, p) { margin: 0; }
+.check-card h2 { margin-bottom: 4px; }
+@media (max-width: 520px) {
+  #checkOwes :is(td, th) { padding: 8px 5px; font-size: 12px; }
+}

@@ -9,6 +9,7 @@
 
 import { average, bands, smooth, strength, trend } from "./chartmath.js";
 import { drawings, moved, nearest } from "./drawings.js";
+import { daysPath, dayWords } from "./settings.js";
 
 export const STEPS = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]];
 export const CANDLES = 90; // how many the chart starts with: a narrow window has fewer
@@ -92,8 +93,8 @@ const TOP = 10, PRICES = 218, GAP = 18, AMOUNTS = 52, RIGHT = 74, BASE = TOP + P
 // marketChart makes the chart and the list for a page. api reads the operator. prefs (settings.js) keeps what is
 // switched on, vault() names the exchange, and mine(market) is the trader's own: { trades: [{time, buy, price, qty}],
 // lines: [{price, text, cls}] }.
-export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ trades: [], lines: [] }) }) {
-  const C = { market: null, u: null, step: 60, candles: null, day: null, trades: null, at: null, failed: false, wide: 0, zoom: ZOOM.indexOf(CANDLES), back: 0, since: Infinity, until: Infinity, tool: null, first: null, over: null, picked: -1 };
+export function marketChart({ h, api, prefs, money = null, vault = () => "", mine = () => ({ trades: [], lines: [] }) }) {
+  const C = { market: null, u: null, step: 60, candles: null, day: null, words: dayWords(), trades: null, at: null, failed: false, wide: 0, zoom: ZOOM.indexOf(CANDLES), back: 0, since: Infinity, until: Infinity, tool: null, first: null, over: null, picked: -1 };
   let row = [], scale = null, height = 0;
   const kept = () => ({ on: [], mine: true, ...prefs?.get().chart });
   const keep = (change) => { prefs?.set({ chart: { ...kept(), ...change } }); draw(); };
@@ -192,7 +193,8 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
   // for a moment. So a move anywhere else takes the pointer's cross away too.
   document.addEventListener("pointermove", (e) => { if (pointed && !e.composedPath().includes(svg)) see(null); });
   svg.addEventListener("focus", () => { if (row.length && C.at === null && !held && !C.tool) see(row.length - 1); });
-  svg.addEventListener("blur", () => see(null));
+  // Drawing the page anew takes the chart off it for a moment, and draw() in app.js then gives the focus back.
+  svg.addEventListener("blur", () => queueMicrotask(() => { if (document.activeElement !== svg) see(null); }));
   svg.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && (C.tool || C.picked >= 0)) { C.tool = C.first = C.over = null; C.picked = -1; draw(); return; }
     if ((e.key === "Delete" || e.key === "Backspace") && C.picked >= 0) { e.preventDefault(); drop(); return; }
@@ -363,17 +365,17 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
     svg.replaceChildren(...g);
     svg.setAttribute("aria-label", `Price chart of ${u.sym}, candles of ${STEPS.find(([n]) => n === step)[1]}: ${row.length} of them, from ${u.price(Math.min(...row.map((c) => c.low)))} to ${u.price(Math.max(...row.map((c) => c.high)))} tUSD, last ${u.price(last.close)}. The arrow keys read the candles.`);
     const c = row[shown] || last;
-    const part = (k, v) => h("span", {}, `${k} `, h("b", {}, v));
-    read.replaceChildren(h("span", {}, label(c.time, step)), part("Open", u.price(c.open)), part("High", u.price(c.high)), part("Low", u.price(c.low)),
-      part("Close", u.price(c.close)), part("Amount", `${u.amt(c.qty)} ${u.sym}`));
+    const part = (k, v, say = null) => h("span", { "data-say": say }, `${k} `, h("b", {}, v));
+    read.replaceChildren(h("span", {}, label(c.time, step)), part("Open", u.price(c.open), "Open price"), part("High", u.price(c.high)), part("Low", u.price(c.low)),
+      part("Close", u.price(c.close), "Close price"), part("Amount", `${u.amt(c.qty)} ${u.sym}`));
   }
 
   function drawDay() {
     const { u, day: d } = C;
     if (!d) { day.replaceChildren(h("h2", {}, "Price")); return; }
-    const by = d.trades ? change(d.open, d.last) : "";
-    day.replaceChildren(h("h2", {}, `${u.price(d.last)} tUSD`), ...(by ? [h("span", { class: by.startsWith("−") ? "loss" : "gain" }, `${by} in 24 h`)] : []),
-      d.trades ? h("span", { class: "muted small" }, `High ${u.price(d.high)} · Low ${u.price(d.low)} · ${u.amt(d.qty)} ${u.sym} traded in 24 h`) : h("span", { class: "muted small" }, "No trades in the last 24 h"));
+    const by = d.trades ? change(d.open, d.last) : "", words = C.words, here = money?.price(Number(u.price(d.last).replace(/,/g, "")) * 1e6);
+    day.replaceChildren(h("h2", {}, `${u.price(d.last)} tUSD`), ...(here ? [h("span", { class: "muted small", translate: "no" }, here)] : []), ...(by ? [h("span", { class: by.startsWith("−") ? "loss" : "gain" }, `${by} ${words.change}`)] : []),
+      d.trades ? h("span", { class: "muted small" }, `High ${u.price(d.high)} · Low ${u.price(d.low)} · ${u.amt(d.qty)} ${u.sym} ${words.traded}`) : h("span", { class: "muted small" }, words.none));
   }
 
   function drawTrades() {
@@ -406,12 +408,14 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
     const { market, step } = C;
     if (market === null) return;
     const to = C.back ? ends() + many() * step : null; // an answer has at most 1,000 candles
+    const which = prefs.get().day;
     const from = since(); // some before the chart, for the price it starts at and the indicators
     try {
-      const [candles, days, list] = await Promise.all([api(`api/op/v1/candles/${market}?step=${step}&from=${Math.max(0, from)}${to === null ? "" : `&to=${to}`}`), api("api/op/v1/days"), api(`api/op/v1/trades/${market}?limit=${LISTED}`)]);
+      const [candles, days, list] = await Promise.all([api(`api/op/v1/candles/${market}?step=${step}&from=${Math.max(0, from)}${to === null ? "" : `&to=${to}`}`), api(daysPath(which)), api(`api/op/v1/trades/${market}?limit=${LISTED}`)]);
       if (market !== C.market) return;
       if (step === C.step) { C.candles = candles; C.since = from; C.until = to ?? Infinity; }
       C.day = days.find((d) => d.market === market) || null;
+      C.words = dayWords(which);
       C.trades = list;
       C.failed = false;
     } catch { if (market === C.market) C.failed = C.trades === null; } // or keep what it shows

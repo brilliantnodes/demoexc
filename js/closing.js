@@ -10,7 +10,7 @@ const word = (p) => (p.pos > 0 ? "long" : "short");
 
 // closing builds the three out of what futures.js hands it. `now()` is the account's positions,
 // `state()` its margin account and quotes, `done()` reads everything again and draws.
-export function closing({ h, api, ask, modal, toast, placeOrder, market, now, state, done, fee, den }) {
+export function closing({ h, api, sure, modal, toast, placeOrder, market, now, state, done, fee, den }) {
   const bookOf = (id) => api(`api/op/v1/book/${id}`);
   const nobody = (side) => new Error(`No one is ${side === 1 ? "selling" : "buying"} right now. Try again in a moment.`);
   const still = (p) => { const x = now().find((y) => y.market === p.market); return x && x.pos > 0 === p.pos > 0 ? x : null; };
@@ -95,7 +95,7 @@ export function closing({ h, api, ask, modal, toast, placeOrder, market, now, st
         const most = mostLots(size(p), (q) => fits(acct, quotes, at(size(p) + q)));
         throw new Error(`You do not have enough free tUSD to turn it round.${most ? ` Close it, and a ${side === 1 ? "long" : "short"} of up to ${u.amt(most)} ${u.sym} can follow.` : ""}`);
       }
-      const ok = await ask(`Turn your ${word(p)} into a ${side === 1 ? "long" : "short"}?`, [
+      const ok = await sure("reverse", `Turn your ${word(p)} into a ${side === 1 ? "long" : "short"}?`, [
         h("p", {}, `This ${side === 1 ? "buys" : "sells"} ${u.amt(qty)} ${u.sym} right away, at ${u.price(o.limit)} tUSD or better: the first half closes your ${word(p)}, the second opens a ${side === 1 ? "long" : "short"} of the same size.`),
         o.filled < qty ? h("p", { class: "note warn" }, `Only about ${u.amt(o.filled)} ${u.sym} can trade right now, so you would end with less than that${o.filled <= size(p) ? ", or with a part of what you have" : ""}.`) : null,
         h("p", { class: "muted small" }, `The stop-loss and take-profit of your ${word(p)} go with it. Set new ones afterwards.`)], { confirm: "Reverse" });
@@ -111,7 +111,7 @@ export function closing({ h, api, ask, modal, toast, placeOrder, market, now, st
   async function closeAll() {
     const list = now();
     if (!list.length) return;
-    const ok = await ask("Close all your positions?", [h("p", {}, "Each is closed right away against the best offers in the book, at most 1% from the best one:"),
+    const ok = await sure("closeAll", "Close all your positions?", [h("p", {}, "Each is closed right away against the best offers in the book, at most 1% from the best one:"),
       h("ul", {}, list.map((p) => { const { u } = market(p.market); return h("li", {}, `${word(p)} of ${u.amt(size(p))} ${u.sym}`); })),
       h("p", { class: "muted small" }, "What finds nobody at such a price stays open. Your other waiting orders stay in the book.")], { confirm: "Close all", danger: true });
     if (!ok) return;

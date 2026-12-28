@@ -1,0 +1,15 @@
+/* The anti-phishing phrase against false sites (specs/secret-phrase.md). */
+.phrase { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-2); color: var(--ink); }
+.phrase-line { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
+.phrase-pic { font-size: 24px; line-height: 1; }
+.phrase-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 12px; padding: 7px 22px; background: var(--accent-2); color: var(--ink); font-size: 13px; border-bottom: 1px solid var(--line); }
+.phrase-bar[hidden] { display: none; }
+.phrase-why { color: var(--ink-2); }
+.phrase-pics { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+.phrase-pics button { font-size: 24px; line-height: 1; padding: 8px 0; border: 2px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; }
+.phrase-pics button:hover { border-color: var(--edge); }
+.phrase-pics button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-2); }
+.phrase-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+#phraseCard summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+#phraseCard li + li { margin-top: 6px; }
+@media (max-width: 520px) { .phrase-pics { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

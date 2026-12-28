@@ -213,7 +213,7 @@ export function dollarBridge({ h, S, api, act, ask, waiting, toast, draw, coins,
       inward && live() ? h("p", { class: "hint first" }, "Connected: ", h("span", { class: "mono" }, fmt.shortHex(V.purse.at, 4)), " ", h("button", { class: "btn-link", type: "button", onclick: connect }, "Change")) : null,
       h("label", { class: "field" }, h("span", {}, "Amount"), h("div", { class: "input" },
         amt = h("input", { inputmode: "decimal", placeholder: "0.00", autocomplete: "off", "data-keep": `bridge-${V.way}`, "aria-label": "Amount for the bridge", oninput: clear }), h("span", { class: "unit" }, sym))),
-      have === null ? null : h("p", { class: "hint" }, `Your wallet holds ${usd(have)} ${sym}.`),
+      have === null ? null : h("p", { class: "hint" }, `Your wallet holds ${S.veil(usd(have))} ${sym}.`),
       inward ? null : h("label", { class: "field" }, h("span", {}, `Address on ${d.name}`), h("div", { class: "input" },
         to = h("input", { class: "mono small", autocomplete: "off", spellcheck: "false", placeholder: "0x…", "data-keep": "bridge-to", value: V.purse?.at || d.home || "", oninput: clear }))),
       !live() || ownWallet() ? null : h("label", { class: "field" }, h("span", {}, inward ? "Your Zycord wallet's address" : "Your Zycord wallet's address, to follow the transfer"), h("div", { class: "input" },
@@ -235,7 +235,7 @@ export function dollarBridge({ h, S, api, act, ask, waiting, toast, draw, coins,
     if (!S.cfg.bridge || S.account?.round !== undefined) return null;
     const tab = (way, text) => h("button", { type: "button", class: V.way === way ? "on" : "", onclick: () => { V.way = way; draw(true); } }, text);
     return h("div", { class: "card mt", id: "bridge" },
-      h("div", { class: "card-head" }, h("h2", {}, "Dollars from another chain (made up)"), d ? h("span", { class: `pill ${d.stopped ? "bad" : d.old || d.checkers < d.needed ? "warn" : "ok"}` }, d.stopped ? "Stopped" : d.old || d.checkers < d.needed ? "Slow" : "Working") : null),
+      h("div", { class: "card-head" }, h("h2", {}, "Dollars from another chain (made up)"), d ? h("span", { class: `pill ${d.stopped ? "bad" : d.old || d.checkers < d.needed ? "warn" : "ok"}`, "data-say": d.stopped ? "The bridge is stopped" : null }, d.stopped ? "Stopped" : d.old || d.checkers < d.needed ? "Slow" : "Working") : null),
       h("p", { class: "muted" }, "In this demo both chains, both wallets and the dollars are made up. Never send real money for it: nothing can receive it."),
       V.error ? h("div", { class: "note bad mb" }, V.error) : null,
       !d ? (V.error ? null : h("div", { class: "loading" }, "Loading…")) : [

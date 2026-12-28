@@ -1,0 +1,34 @@
+/* The language button in the top bar and its list. */
+.lang { position: relative; }
+.lang > .btn { display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; }
+.lang > .btn[hidden] { display: none; }
+.lang > .btn svg { width: 20px; height: 20px; flex: none; }
+.lang-code { font-size: 13px; font-weight: 650; letter-spacing: .02em; }
+.lang-menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; display: grid; grid-template-columns: repeat(2, minmax(146px, auto)); gap: 2px; padding: 8px; max-height: min(70vh, 460px); overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 14px 40px rgb(0 0 0 / .22); }
+.lang-menu[hidden] { display: none; }
+.lang-menu button { font: inherit; font-size: 15px; line-height: 1.5; text-align: start; color: var(--ink); background: none; border: 0; border-radius: 9px; padding: 8px 12px; cursor: pointer; white-space: nowrap; }
+.lang-menu button:hover { background: var(--soft); }
+.lang-menu button[aria-checked=true] { background: var(--soft); font-weight: 650; box-shadow: inset 0 0 0 1px var(--edge); }
+@media (max-width: 560px) {
+  .lang { position: static; }
+  .lang > .btn { padding: 8px 10px; }
+  .lang-menu { left: 12px; right: 12px; top: calc(100% + 4px); }
+}
+
+/* Hindi and Thai have signs above and below their letters, so their lines need more room. */
+html:is(:lang(hi), :lang(th)) body { line-height: 1.7; }
+html:is(:lang(hi), :lang(th)) :is(h1, h2, h3) { line-height: 1.4; }
+html:is(:lang(hi), :lang(th)) .hero h1 { line-height: 1.3; }
+html:is(:lang(hi), :lang(th)) :is(.fact, .foot-name, .foot-value, .foot-community p) { line-height: 1.55; }
+/* Korean breaks a line between words, not inside one; a word longer than its place still breaks. */
+html:lang(ko) body { word-break: keep-all; overflow-wrap: break-word; }
+/* The tight letters of the headings suit Latin letters only. */
+html:is(:lang(hi), :lang(th), :lang(ja), :lang(ko), :lang(zh)) :is(h1, h2, h3) { letter-spacing: normal; }
+
+/* The English under a warning that must not be misread (data-both, lang.js). */
+[data-english]::after { content: "English: " attr(data-english); display: block; margin-top: 6px; font-size: .88em; font-weight: 400; line-height: 1.45; opacity: .85; }
+.devbar [data-english]::after { display: inline; margin: 0 0 0 .5em; }
+.foot-wording { max-width: 1500px; margin: 10px 0 0; font-size: 12.5px; }
+.foot-wording[hidden] { display: none; }
+.foot-wording .btn-link { color: inherit; font-size: inherit; text-decoration: underline; }
+#wrongText, #rightText { width: 100%; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); color: inherit; font: inherit; font-size: 15px; }

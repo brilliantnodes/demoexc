@@ -64,9 +64,9 @@ const long = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }), date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
 // valueGraph makes the card. holdings() is the wallet page's rows (holdings.js), moves() its deposits and withdrawals.
-export function valueGraph({ h, S, api, tusd, holdings, moves, futures }) {
+export function valueGraph({ h, S, api, tusd, currency, holdings, moves, futures }) {
   const V = { period: "1d", what: "value", points: null, note: "", at: null, asked: 0, busy: false, index: null, wide: 0 };
-  const money = (v) => `${v < 0 ? "−" : ""}${tusd(BigInt(Math.round(Math.abs(v) / 10000)) * 10000n)} tUSD`;
+  const money = (v) => `${S.veil(`${v < 0 ? "−" : ""}${tusd(BigInt(Math.round(Math.abs(v) / 10000)) * 10000n)}`)} tUSD`;
   const svg = node("svg", { class: "chart", role: "img", height: H, tabindex: "0" });
   const head = h("div", { class: "chart-day" }), note = h("p", { class: "hint" }), periods = h("div", { class: "seg small-seg", role: "group", "aria-label": "Period" }), whats = h("div", { class: "seg small-seg", role: "group", "aria-label": "What the graph shows" });
   const el = h("div", { class: "card mt", id: "valueGraph" }, h("div", { class: "card-head wrap" }, h("h2", {}, "Account value over time"), h("div", { class: "row-btns" }, whats, periods)), head, svg, note);
@@ -146,7 +146,7 @@ export function valueGraph({ h, S, api, tusd, holdings, moves, futures }) {
     // tenths of a dollar where they matter, whole ones where they do not
     const unit = hi - lo < 5e6 ? 1e4 : 1e6, dec = unit === 1e4 ? 2 : 0;
     for (const n of ticks(lo / unit, hi / unit, 5)) {
-      g.push(node("line", { x1: 0, x2: right, y1: y(n * unit), y2: y(n * unit), class: "g" }), node("text", { x: right + 8, y: y(n * unit) + 4, class: "t" }, ((n * unit) / 1e6 + 0).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })));
+      g.push(node("line", { x1: 0, x2: right, y1: y(n * unit), y2: y(n * unit), class: "g" }), node("text", { x: right + 8, y: y(n * unit) + 4, class: "t" }, S.hides() ? "•••" : ((n * unit) / 1e6 + 0).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })));
     }
     const line = v.map((q, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(q).toFixed(1)}`).join("");
     const floor = V.what === "gain" ? Math.max(TOP, Math.min(LOW, y(0))) : LOW;
@@ -158,9 +158,10 @@ export function valueGraph({ h, S, api, tusd, holdings, moves, futures }) {
     const at = V.at === null ? null : Math.min(V.at, list.length - 1), p = list[at ?? list.length - 1];
     if (at !== null) g.push(node("line", { x1: x(at), x2: x(at), y1: TOP, y2: LOW, class: "cross" }), node("circle", { cx: x(at), cy: y(v[at]), r: 4, class: "worth-dot" }));
     svg.replaceChildren(...g);
-    const signed = (q) => `${q > 0 ? "+" : ""}${money(q)}`, tone = (q) => (Math.round(q / 1e4) ? (q > 0 ? "gain" : "loss") : "");
+    const signed = (q) => (S.hides() ? money(q) : `${q > 0 ? "+" : ""}${money(q)}`), tone = (q) => (Math.round(q / 1e4) ? (q > 0 ? "gain" : "loss") : "");
+    const here = currency.show(p[V.what], { sign: V.what === "gain" });
     head.replaceChildren(h("h2", {}, V.what === "value" ? money(p.value) : h("span", { class: tone(p.gain) }, signed(p.gain))),
-      h("span", { class: "muted small" }, at === null ? "now" : long.format(new Date(p.t * 1000))),
+      ...(here ? [h("span", { class: "muted small", translate: "no" }, S.veil(here))] : []), h("span", { class: "muted small" }, at === null ? "now" : long.format(new Date(p.t * 1000))),
       V.what === "value" ? h("span", { class: `small ${tone(p.gain)}` }, `${signed(p.gain)} gained since ${long.format(new Date(list[0].t * 1000))}`) : h("span", { class: "muted small" }, `since ${long.format(new Date(list[0].t * 1000))}`));
     svg.setAttribute("aria-label", `${V.what === "value" ? "Account value" : "Gain or loss"} from ${long.format(new Date(list[0].t * 1000))} to now: from ${money(v[0])} to ${money(v.at(-1))}, lowest ${money(Math.min(...v))}, highest ${money(Math.max(...v))}. The arrow keys read the points.`);
   }

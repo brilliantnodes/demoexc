@@ -1,5 +1,7 @@
 // What the trader pays and why, the discount for keeping ZCD in your account, and referrals
-// (specs/operator-v0.19.md). A referral code is the number of an account of whoever refers.
+// (specs/operator-v0.19.md). A referral code is the number of an account of whoever refers. The first is on the page on
+// fees, the other two are on the page Rewards (rewards.js).
+import { coins } from "./savings.js";
 
 const STORE = "zycord.referral.v1";
 
@@ -16,12 +18,7 @@ export const percent = (bps) => `${Number(bps) / 100}%`;
 // rate shows a fee exactly: 6720 of 10,000,000 is 0.0672%.
 export const rate = (r, den) => `${Number(((Number(r) / Number(den)) * 100).toFixed(5))}%`;
 
-// next is the step of the holding discount above what counts now, null at the top.
-export function next(hold, held) {
-  return (hold || []).find((t) => BigInt(t.least) > BigInt(held)) || null;
-}
-
-// referralsPart builds the cards for the page on fees out of what app.js hands it.
+// referralsPart builds the cards out of what app.js hands it.
 export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toast, draw, store = globalThis.localStorage }) {
   const R = { table: null, mine: null, of: null };
   const code = () => { try { return codeIn(store.getItem(STORE)); } catch { return ""; } };
@@ -73,25 +70,33 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
       h("dl", { class: "kv" },
         h("dt", {}, "Spot, taker / maker"), h("dd", {}, pair(f.spotTaker, f.spotMaker)),
         S.cfg.futures.length ? [h("dt", {}, "Futures, taker / maker"), h("dd", {}, pair(f.perpTaker, f.perpMaker))] : null,
-        h("dt", {}, "Your 14-day volume"), h("dd", {}, `${tusd(f.volume, 0)} tUSD`)),
+        h("dt", {}, "Your 14-day volume"), h("dd", {}, `${S.veil(tusd(f.volume, 0))} tUSD`)),
       h("p", { class: "hint" }, off.length ? `Already taken off: ${off.join(" and ")}.` : "No discount yet.",
-        f.accounts.length > 1 ? ` Your ${f.accounts.length} accounts count together.` : ""));
+        f.accounts.length > 1 ? ` Your ${f.accounts.length} accounts count together.` : "", " ", h("a", { href: "#/rewards" }, "What else lowers your fees")));
   }
 
-  function holdCard(f) {
-    const hold = R.table.hold || [];
+  // holdCard is the discount for keeping ZCD. meter(done, label) draws how much of the way to the next step is there.
+  function holdCard(meter) {
+    const hold = R.table.hold || [], f = mine(), have = f?.have ?? f?.held; // an older operator does not say what is there
     if (!hold.length) return null;
-    const up = f ? next(hold, f.held) : null;
+    const c = f ? coins(hold, have, f.held) : null;
     return h("div", { class: "card", id: "holding" }, h("h2", {}, "Keep ZCD, pay less"),
+      f ? [h("dl", { class: "kv" },
+        h("dt", {}, "ZCD you keep here"), h("dd", {}, S.veil(zcd(have))),
+        h("dt", {}, "Of these count today"), h("dd", {}, S.veil(zcd(f.held))),
+        h("dt", {}, "Off your fees now"), h("dd", { id: "holdNow" }, percent(f.holdOff)),
+        c.next ? [h("dt", {}, `Still missing for ${percent(c.next.off)}`), h("dd", { id: "holdLeft" }, `${S.veil(zcd(c.left))} ZCD`)] : null),
+        meter(c.done, "The way to the next discount"),
+        c.waits ? h("p", { class: "hint", id: "holdWaits" }, `You keep enough for ${percent(c.waits.off)}. It comes off once the coins have been here for a week.`) : null,
+        c.next ? null : h("p", { class: "hint" }, "There is no higher discount.")] : null,
       h("div", { class: "table-wrap" }, h("table", {},
         h("tr", {}, h("th", {}, "ZCD in your account"), h("th", { class: "num" }, "Off your fees")),
         hold.map((t) => h("tr", { class: f && f.holdOff === t.off ? "mine" : "" }, h("td", {}, `From ${zcd(t.least, 0)}`), h("td", { class: "num" }, percent(t.off)))))),
-      f ? h("p", { class: "hint" }, `${zcd(f.held)} ZCD of yours count.`, up ? ` From ${zcd(up.least, 0)} you pay ${percent(up.off)} less.` : "") : null,
       h("p", { class: "hint" }, "The smallest amount you held in the last seven days counts, so new coins count after a week. Nothing is locked: you can trade or withdraw them at any time."));
   }
 
-  function referCard(f) {
-    const t = R.table;
+  function referCard() {
+    const t = R.table, f = mine();
     if (!t.refereeOff && !t.referrerShare) return null;
     const open = f && S.account.inTree;
     const link = f ? `${location.origin}${location.pathname}#/start?ref=${f.accounts[0]}` : "";
@@ -105,10 +110,10 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
             h("button", { class: "btn-link", type: "button", onclick: () => navigator.clipboard.writeText(link).then(() => toast("Link copied.", "ok"), () => toast("Select the link and copy it.", "bad")) }, "Copy"))),
         h("dl", { class: "kv" },
           h("dt", {}, "Friends"), h("dd", {}, String(f.credit.friends)),
-          h("dt", {}, "Credit earned"), h("dd", {}, `${tusd(f.credit.earned)} tUSD`),
-          h("dt", {}, "Still to use"), h("dd", {}, `${tusd(Math.max(0, f.credit.left))} tUSD`)),
+          h("dt", {}, "Credit earned"), h("dd", {}, `${S.veil(tusd(f.credit.earned))} tUSD`),
+          h("dt", {}, "Still to use"), h("dd", {}, `${S.veil(tusd(Math.max(0, f.credit.left)))} tUSD`)),
         h("p", { class: "hint" }, "Credit pays your taker fees by itself. It cannot be withdrawn.")) : h("p", { class: "muted" }, "Open an account to get your own link."),
-      f?.referral ? h("div", { class: "note ok mt" }, h("div", {}, `You used code ${f.referral.by}. `, f.refOff ? `${tusd(Math.max(0, t.refereeVolume - f.referral.volume), 0)} tUSD of trades are left at the lower fee.` : "You have traded all that it was good for.")) :
+      f?.referral ? h("div", { class: "note ok mt" }, h("div", {}, `You used code ${f.referral.by}. `, f.refOff ? `${S.veil(tusd(Math.max(0, t.refereeVolume - f.referral.volume), 0))} tUSD of trades are left at the lower fee.` : "You have traded all that it was good for.")) :
         open ? h("div", { class: "mt" },
           h("label", { class: "field" }, h("span", {}, "Somebody brought you? Their code"),
             h("div", { class: "input" }, input = h("input", { inputmode: "numeric", autocomplete: "off", placeholder: "12", value: code(), "data-keep": "refCode" }),
@@ -117,14 +122,12 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
           code() ? h("p", { class: "hint" }, `You came with code ${code()}. You can use it here once your account is open.`) : null);
   }
 
-  // cards are the page's part; reminder is a line for other pages while a code waits to be used.
-  const cards = () => {
-    if (!R.table) return h("div", { class: "loading" }, "Loading your fees…");
-    const f = mine();
-    return h("div", {}, f ? h("div", { class: "mb" }, mineCard(f)) : null, h("div", { class: "grid g2" }, referCard(f), holdCard(f)));
-  };
+  // feesCard is for the page on fees; reminder is a line for other pages while a code waits to be used.
+  const ready = () => !!R.table;
+  const any = () => !!(R.table?.hold?.length || R.table?.refereeOff || R.table?.referrerShare); // the exchange may have none
+  const feesCard = () => { const f = mine(); return f ? h("div", { class: "mb" }, mineCard(f)) : null; };
   const reminder = () => (code() && S.account?.inTree && !mine()?.referral ?
-    h("div", { class: "note info mb", id: "refReminder" }, h("div", {}, `You came with referral code ${code()}. `, h("a", { href: "#/fees" }, "Use it to pay less"))) : null);
+    h("div", { class: "note info mb", id: "refReminder" }, h("div", {}, `You came with referral code ${code()}. `, h("a", { href: "#/rewards" }, "Use it to pay less"))) : null);
 
-  return { arrive, refresh, cards, reminder };
+  return { arrive, refresh, ready, any, mine, feesCard, holdCard, referCard, reminder };
 }

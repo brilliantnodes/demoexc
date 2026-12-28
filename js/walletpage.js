@@ -1,5 +1,6 @@
 // The wallet page: every coin the account holds, its open positions, profit and loss, and every deposit and
 // withdrawal with its status.
+import { checkCard } from "./checkpage.js";
 import * as fmt from "./format.js";
 import { holdings, mid, movements, status } from "./holdings.js";
 import { valueGraph } from "./valuegraph.js";
@@ -8,12 +9,13 @@ import { walletGains } from "./walletgains.js";
 const SHOWN = 20; // rows of the list before "Show more"
 
 // walletPage builds the page out of what app.js hands it.
-export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rates, sent, draw, api, toast, futures, ownCard }) {
+export function walletPage({ h, S, coins, tusd, needAccount, money, currency, orders, rates, sent, draw, api, toast, futures, ownCard }) {
   const V = { show: "all", rows: SHOWN };
-  const gains = walletGains({ h, S, api, tusd, toast, futures, sent, price: () => mid(S.book), draw });
-  const amount = (asset, v) => fmt.fromUnits(v, coins()[asset].decimals);
-  const cents = (v) => tusd((v / 10000n) * 10000n); // whole cents
-  const graph = valueGraph({ h, S, api, tusd, futures, holdings: () => rowsNow(), moves: () => (S.moves?.index === S.account?.index ? S.moves : null) });
+  const gains = walletGains({ h, S, api, tusd, toast, futures, sent, price: () => mid(S.book), draw, currency });
+  const amount = (asset, v) => S.veil(fmt.fromUnits(v, coins()[asset].decimals));
+  const cents = (v) => S.veil(tusd((v / 10000n) * 10000n)); // whole cents
+  const about = (v) => { const t = v === null ? null : currency.show(v); return t && S.veil(t); }; // in the reader's own currency
+  const graph = valueGraph({ h, S, api, tusd, currency, futures, holdings: () => rowsNow(), moves: () => (S.moves?.index === S.account?.index ? S.moves : null) });
   const rowsNow = () => holdings(S.account, orders(), money(), rates(), mid(S.book));
 
   // coinSelect is the drop-down menu for a coin; `note(asset)` is what each entry says beside its name.
@@ -41,7 +43,7 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
           h("td", {}, h("span", { class: `coin-dot c${r.asset}`, "aria-hidden": "true" }, coins()[r.asset].symbol[0].toUpperCase()), h("b", {}, coins()[r.asset].symbol)),
           h("td", { class: "num" }, h("b", {}, amount(r.asset, r.total)), r.arriving ? h("div", { class: "muted small" }, `${amount(r.asset, r.arriving)} arriving`) : null),
           h("td", { class: "num" }, amount(r.asset, r.free)), cell(r.asset, r.orders), cell(r.asset, r.futures),
-          h("td", { class: "num" }, r.worth === null ? "no price" : cents(r.worth)),
+          h("td", { class: "num" }, r.worth === null ? "no price" : cents(r.worth), about(r.worth) ? h("div", { class: "muted small", translate: "no" }, about(r.worth)) : null),
           h("td", { class: "num" }, h("div", { class: "row-btns" },
             h("button", { class: "btn-link", type: "button", disabled: !open, onclick: go(r.asset, "deposit") }, "Deposit"),
             h("button", { class: "btn-link", type: "button", disabled: !open, onclick: go(r.asset, "withdraw") }, "Withdraw"))))))),
@@ -82,16 +84,18 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
     const stop = needAccount();
     const found = S.account?.found;
     const head = [h("h1", {}, "Wallet"), h("p", { class: "lead" }, "Everything you hold in this demo, what you gained or lost, and every deposit and withdrawal with its status."), stop];
-    if (!found) return h("div", {}, head, ownCard());
+    if (!found) return h("div", {}, head, checkCard(h), ownCard() ? h("div", { class: "mt" }, ownCard()) : null);
     const rows = rowsNow();
     const priced = rows.every((r) => r.worth !== null);
     const worth = (f) => rows.reduce((t, r) => t + (r.worth === null || r.total === 0n ? 0n : (r.worth * f(r)) / r.total), 0n);
-    const tile = (label, v, sub) => h("div", { class: "tile" }, h("div", { class: "label" }, label), h("div", { class: "value" }, `${cents(v)} tUSD`), h("div", { class: "sub" }, sub));
+    const tile = (label, v, sub) => h("div", { class: "tile" }, h("div", { class: "label" }, label), h("div", { class: "value" }, `${cents(v)} tUSD`), about(v) ? h("div", { class: "sub also", translate: "no" }, about(v)) : null, h("div", { class: "sub" }, sub));
     return h("div", {}, head,
       h("div", { class: "grid g3 mt", id: "worth" },
         tile("Total worth", worth((r) => r.total), priced ? "ZCD counted at the current market price" : "without ZCD: nobody quotes a price now"),
         tile("Available", worth((r) => r.free), "to trade or withdraw"),
         tile("In use", worth((r) => r.orders + r.futures), "in open orders and backing futures")),
+      currency.about() ? h("p", { class: "hint", id: "rateNote" }, h("span", {}, currency.about()), " ", h("a", { href: "#/settings" }, "Settings")) : null,
+      checkCard(h),
       holdingsCard(rows, !stop),
       ownCard() ? h("div", { class: "mt" }, ownCard()) : null,
       S.cfg.futures?.length ? h("div", { class: "mt" }, futures.positions()) : null,

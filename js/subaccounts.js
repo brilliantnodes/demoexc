@@ -162,7 +162,7 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
       if (!(await ask(`Download the key of ${called(e)}?`, [
         h("p", {}, "The program signs with this file. It is not protected by your passcode: whoever has it can trade with this account, and lose its money in bad trades."),
         h("p", {}, "It reaches none of your other accounts, and a withdrawal still only pays your own wallet."),
-        h("div", { class: "note warn" }, "Keep the file only on the computer where the program runs, and put into the account only what the program may use.")], { confirm: "Download the key", danger: true }))) return;
+        h("div", { class: "note warn" }, h("div", { "data-both": "" }, "Keep the file only on the computer where the program runs, and put into the account only what the program may use."))], { confirm: "Download the key", danger: true }))) return;
       const { secret } = await openKey({ box: e.box, title: `Unlock ${called(e)}`, confirm: "Unlock", text: "Enter the passcode of this account." });
       const a = h("a", { href: URL.createObjectURL(new Blob([`${secret}\n`], { type: "text/plain" })), download: keyFile(index) });
       document.body.append(a);
@@ -188,7 +188,7 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
     let to, asset, amt, err, hint, unit, btn;
     const free = () => rows()[Number(asset.value)].free;
     const show = (v, i = Number(asset.value)) => fmt.fromUnits(v, coins()[i].decimals);
-    const say = () => { hint.textContent = `Available: ${show(free())} ${coins()[Number(asset.value)].symbol}`; unit.textContent = coins()[Number(asset.value)].symbol; };
+    const say = () => { hint.textContent = `Available: ${S.veil(show(free()))} ${coins()[Number(asset.value)].symbol}`; unit.textContent = coins()[Number(asset.value)].symbol; };
     const go = async () => {
       const i = Number(asset.value), v = fmt.toUnits(amt.value, coins()[i].decimals), t = targets().find((e) => e.box.x === to.value);
       if (!v) { err.textContent = "Enter an amount."; return; }
@@ -233,11 +233,11 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
       const st = stateOf(m, loadWithdrawals(m.from), from && seen(from).late);
       const close = h("button", { class: "btn-link", type: "button", onclick: () => drop(m) }, "Remove from this list");
       const text = { batch: `Step 1 of 2: waits for batch #${st.batch}, which pays it to your wallet.`,
-        late: `It went over the exchange's daily limit. It is paid to your wallet from ${st.until ? fmt.when(st.until) : "later"} on.`,
+        late: `It went over the exchange's daily limit. ${st.until ? `It is paid to your wallet from ${fmt.when(st.until)} on.` : "It is paid to your wallet later."}`,
         wallet: "Step 2 of 2: it is in your wallet.",
         undone: `Nothing was moved. ${st.why || ""}`, lost: "This browser no longer knows this withdrawal. Look at your wallet, then deposit it by hand." }[st.at];
       return h("div", { class: "between" },
-        h("div", {}, h("b", {}, `${fmt.fromUnits(m.amount, coins()[m.asset].decimals)} ${coins()[m.asset].symbol}`), ` from ${from ? called(from) : `account #${m.from}`} to ${name}`, h("div", { class: "muted small" }, text)),
+        h("div", {}, h("b", {}, `${S.veil(fmt.fromUnits(m.amount, coins()[m.asset].decimals))} ${coins()[m.asset].symbol}`), ` from ${from ? called(from) : `account #${m.from}`} to ${name}`, h("div", { class: "muted small" }, text)),
         st.at === "wallet" ? h("div", { class: "row-btns" }, h("button", { class: "btn", type: "button", onclick: () => arrive(m, name) }, `Deposit into ${name}`), close) : st.at === "undone" || st.at === "lost" ? close : null);
     })));
   }
@@ -246,13 +246,13 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
 
   function row(e) {
     const a = seen(e), f = V.seen.get(e.box.x)?.futures, used = e.box.x === S.box?.x, [zcd, usd] = coins(), shared = e.round || a?.round !== undefined;
-    const amount = (k, c) => (a?.found ? [fmt.fromUnits(a.balance[k], c.decimals), BigInt(a.inbox[k]) > 0n ? h("div", { class: "muted small" }, `+ ${fmt.fromUnits(a.inbox[k], c.decimals)} arriving`) : null] : "–");
+    const amount = (k, c) => (a?.found ? [S.veil(fmt.fromUnits(a.balance[k], c.decimals)), BigInt(a.inbox[k]) > 0n ? h("div", { class: "muted small" }, `+ ${S.veil(fmt.fromUnits(a.inbox[k], c.decimals))} arriving`) : null] : "–");
     const state = !a ? "Checking…" : !a.found ? (shared ? "Opens when you pay in" : Date.now() - (e.sent || 0) < SENT ? "Registration sent" : "Not open yet") : !a.inTree ? "Opens with the next batch" : a.guard?.stop ? "Stopped: open it to see why" : a.exitAt ? "Leaving" : a.lock?.own ? "Locked" : "";
     const opening = async (ev) => { ev.target.disabled = true; await switchTo(e.box); };
     return h("tr", { class: used ? "mine" : "", "data-account": e.box.x },
       h("td", {}, h("div", {}, called(e)), shared ? h("a", { class: "pill blue", href: "#/vaults" }, "Shared vault") : null, e.program ? h("span", { class: "pill grey" }, "Trading program") : null, state ? h("div", { class: "muted small" }, state) : null),
       h("td", { class: "num" }, amount("base", zcd)),
-      h("td", { class: "num" }, amount("quote", usd), f?.positions?.length ? h("div", { class: "muted small" }, `${fmt.fromUnits((BigInt(f.equity) / 10000n) * 10000n, usd.decimals)} with ${f.positions.length === 1 ? "its open position" : `${f.positions.length} open positions`}`) : null),
+      h("td", { class: "num" }, amount("quote", usd), f?.positions?.length ? h("div", { class: "muted small" }, `${S.veil(fmt.fromUnits((BigInt(f.equity) / 10000n) * 10000n, usd.decimals))} with ${f.positions.length === 1 ? "its open position" : `${f.positions.length} open positions`}`) : null),
       h("td", { class: "num" }, h("div", { class: "row-btns" },
         a && !a.found && state === "Not open yet" ? h("button", { class: "btn-link", type: "button", onclick: () => register(e.box) }, "Register") : null,
         false ? h("button", { class: "btn-link", type: "button", onclick: () => exportKey(e) }, "Key file") : null,

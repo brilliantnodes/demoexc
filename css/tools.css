@@ -10,6 +10,11 @@
 .end-field .input[hidden], .end-field[hidden] { display: none; }
 .end-date input { min-height: 46px; color-scheme: light; }
 :root[data-theme="dark"] .end-date input { color-scheme: dark; }
+.mark { width: 56px; height: 56px; margin: 4px auto 12px; border-radius: 50%; display: grid; place-items: center; font-size: 28px; font-weight: 700; }
+.mark.ok { background: var(--ok-2); color: var(--ok-ink); }
+.mark.warn { background: var(--warn-2); color: var(--warn-ink); }
+.mark.bad { background: var(--bad-2); color: var(--bad-ink); }
+#convertResult .kv { margin: 14px 0; }
 .calc-open { display: block; margin: -4px 0 14px; }
 .modal:has(#calcSum) { width: min(620px, 100%); }
 .calc-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; align-items: start; }

@@ -1,0 +1,5 @@
+/* The page Rewards (specs/rewards.md). */
+#rewards .meter { margin: 14px 0 10px; }
+#holding .table-wrap { margin-top: 14px; }
+#savings td { white-space: nowrap; }
+#savings tr.sum td { font-weight: 600; background: var(--soft); }

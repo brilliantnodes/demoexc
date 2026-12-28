@@ -6,8 +6,8 @@
 .crossing progress::-webkit-progress-bar { background: var(--line); }
 .crossing progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }
 .crossing progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
-.crossing[data-step="done"] progress::-webkit-progress-value { background: var(--buy); }
-.crossing[data-step="done"] progress::-moz-progress-bar { background: var(--buy); }
+.crossing[data-step="done"] progress::-webkit-progress-value { background: var(--ok); }
+.crossing[data-step="done"] progress::-moz-progress-bar { background: var(--ok); }
 #bridge details summary { cursor: pointer; color: var(--ink-3); font-size: 13px; }
 #bridge details ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); }
 #bridge details li { margin-bottom: 5px; }

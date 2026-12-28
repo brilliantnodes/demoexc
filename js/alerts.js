@@ -38,9 +38,11 @@ export function alerts({ prefs, name, say = (t) => t, store = globalThis.localSt
     return win.Notification.permission === "granted" ? "" : "Your browser does not allow messages from this page. You can change that beside the address.";
   }
 
-  // tell plays a sound, and shows a message if nobody is looking at the page.
-  function tell(tune, text) {
+  // tell plays a sound, and shows a message if nobody is looking at the page. topic is "orders", "prices" or "margin";
+  // the reader can turn the first two off.
+  function tell(tune, text, topic) {
     const now = prefs.get();
+    if ((topic === "orders" && now.tellOrders === false) || (topic === "prices" && now.tellPrices === false)) return;
     if (now.sound) play(tune);
     if (!now.notify || !win.document?.hidden || win.Notification?.permission !== "granted") return;
     try {

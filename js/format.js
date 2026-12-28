@@ -8,11 +8,27 @@ export function units(dec) {
 // toUnits parses a decimal string ("12.5") into integer units, or returns null if it has more
 // decimals than the asset or is not a number.
 export function toUnits(text, dec) {
-  const s = String(text ?? "").trim().replace(/,/g, "");
+  let s = String(text ?? "").trim();
+  if (/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) s = s.replace(/,/g, ""); // any other comma may be a decimal one: 1,5 is not 15
   if (!/^\d*(\.\d*)?$/.test(s) || s === "" || s === ".") return null;
   const [w, f = ""] = s.split(".");
   if (f.length > dec) return null;
   return BigInt(w || "0") * units(dec) + BigInt((f + "0".repeat(dec)).slice(0, dec) || "0");
+}
+
+// commaDecimal says whether people with this language write 1,5 for one and a half. The browser knows the country too
+// (Spanish in Mexico has 1.5), but it counts only if it is set to the language of the page.
+export function commaDecimal(lang, browser = globalThis.navigator?.languages ?? []) {
+  const same = browser.find((l) => l.split("-")[0] === lang.split("-")[0]);
+  return new Intl.NumberFormat(same ?? lang).format(1.5).includes(",");
+}
+
+// typedAmount turns what such a reader typed into the form of the page: 1,5 into 1.5, and 1.234,56 into 1234.56.
+export function typedAmount(text) {
+  const comma = text.lastIndexOf(","), dot = text.lastIndexOf(".");
+  if (comma < 0) return text;
+  if (dot > comma || text.indexOf(",") !== comma) return text.replace(/,/g, ""); // 1,234.56 and 1,234,567 are the page's own form
+  return text.replace(/\./g, "").replace(",", ".");
 }
 
 // fromUnits shows integer units as a decimal with thousands separators, trimming zeros but

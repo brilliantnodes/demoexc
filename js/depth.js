@@ -4,7 +4,7 @@
 import { even, short, svgNode as s, ticks } from "./chart.js";
 
 export const FED = 25; // prices of each side in the live feed (specs/operator-v0.14.md)
-export const RANGES = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100]; // how far from the middle it shows, in percent
+export const RANGES = [0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 2, 3, 5, 7.5, 10, 15, 25, 50, 100]; // how far from the middle it shows, in percent
 
 // joined is the feed's book with the prices beyond the feed's from `last`, the whole book read before.
 export function joined(last, fed) {
@@ -88,10 +88,10 @@ export function depthChart({ h, tusd }) {
     const buys = upTo(book, true, lo), sells = upTo(book, false, hi), most = Math.max(1, buys.qty, sells.qty) * 1.08;
     const x = (p) => ((p - lo) / (hi - lo)) * right, y = (q) => LOW - (q / most) * (LOW - TOP), g = [];
     for (const q of ticks(0, most, 5).slice(1)) g.push(s("line", { x1: 0, x2: right, y1: y(q), y2: y(q), class: "g" }), s("text", { x: right + 8, y: y(q) + 4, class: "t" }, short(u.amt(q))));
-    g.push(s("line", { x1: 0, x2: right, y1: LOW, y2: LOW, class: "g" }), s("text", { x: right + 8, y: LOW + 4, class: "t" }, u.sym));
-    const at = ticks(Math.ceil(lo), Math.floor(hi), Math.max(2, Math.floor(right / 84))), names = even(at.map(u.price));
-    at.forEach((p, i) => { if (x(p) > 26 && x(p) < right - 22) g.push(s("text", { x: x(p), y: H - 7, "text-anchor": "middle", class: "t" }, names[i])); });
-    g.push(s("line", { x1: x(mid), x2: x(mid), y1: TOP - 6, y2: LOW, class: "g" }), s("text", { x: x(mid), y: TOP - 11, "text-anchor": "middle", class: "t" }, u.price(Math.round(mid))));
+    g.push(s("line", { x1: 0, x2: right, y1: LOW, y2: LOW, class: "g" }), s("text", { x: right + 8, y: LOW + 4, class: "t" }, `0 ${u.sym}`));
+    const [first, middling, last] = even([Math.ceil(lo), Math.round(mid), Math.floor(hi)].map(u.price));
+    g.push(s("text", { x: 0, y: H - 7, class: "t" }, first), s("text", { x: right, y: H - 7, "text-anchor": "end", class: "t" }, last));
+    g.push(s("line", { x1: x(mid), x2: x(mid), y1: TOP - 6, y2: LOW, class: "g" }), s("text", { x: x(mid), y: TOP - 11, "text-anchor": "middle", class: "t" }, middling));
 
     const side = (levels, cls, edge) => {
       let q = 0, d = "", from = null;
@@ -112,7 +112,7 @@ export function depthChart({ h, tusd }) {
     const amount = (v) => `${u.amt(v)} ${u.sym}`, fact = (cls, k, v) => h("span", {}, cls ? h("i", { class: `swatch ${cls}` }) : null, `${k} `, h("b", {}, v));
     // Always three facts, so that the drawing does not move under the pointer.
     const p = C.at === null ? null : Math.max(Math.ceil(lo), Math.min(Math.floor(hi), C.at));
-    if (p === null) read.replaceChildren(fact("", "Middle price", `${u.price(Math.round(mid))} tUSD`), fact("buy", "Buy orders", amount(buys.qty)), fact("sell", "Sell orders", amount(sells.qty)));
+    if (p === null) read.replaceChildren(fact("", "Middle price", `${middling} tUSD`), fact("buy", "Buy orders", amount(buys.qty)), fact("sell", "Sell orders", amount(sells.qty)));
     else {
       const buy = p <= mid, sum = upTo(book, buy, p), off = (p / mid - 1) * 100, px = x(p);
       g.push(s("line", { x1: px, x2: px, y1: TOP, y2: LOW, class: "cross" }), s("circle", { cx: px, cy: y(sum.qty), r: 4, class: `deep-dot ${buy ? "buy" : "sell"}` }));

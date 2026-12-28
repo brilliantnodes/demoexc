@@ -1,0 +1,38 @@
+/* The colour styles: the two colours of rising and falling prices, Buy and Sell, gain and loss. js/early.js puts
+   data-tint and data-up on the page if the reader chose other ones than css/look.css has. --g is the first colour of a
+   style and --r the second; with data-up="red" they change places. What went well or badly (--ok, --bad) stays green
+   and red. js/tints.test.mjs checks that all of them can be read. */
+:root[data-tint="zycord"], .tint[data-is="zycord"] {
+  --g: #077a55; --g-2: #dcf6ea; --g-grad: linear-gradient(100deg, #087f58, #07786e); --g-bar: 20, 200, 140; --g-shade: 8, 127, 88;
+  --r: #cb2145; --r-2: #ffe6eb; --r-grad: linear-gradient(100deg, #d42a4a, #bd2478); --r-bar: 255, 72, 110; --r-shade: 212, 42, 74;
+}
+:root[data-tint="classic"], .tint[data-is="classic"] {
+  --g: #1b7a12; --g-2: #e2f6dd; --g-grad: linear-gradient(100deg, #1f8015, #1a7a1f); --g-bar: 70, 190, 50; --g-shade: 31, 128, 21;
+  --r: #c81e10; --r-2: #ffe8e4; --r-grad: linear-gradient(100deg, #cf2415, #b91c1c); --r-bar: 245, 70, 45; --r-shade: 207, 36, 21;
+}
+:root[data-tint="eyes"], .tint[data-is="eyes"] {
+  --g: #0b62c4; --g-2: #e0eefe; --g-grad: linear-gradient(100deg, #0f68cc, #0b55b0); --g-bar: 50, 140, 245; --g-shade: 15, 104, 204;
+  --r: #a84600; --r-2: #ffeada; --r-grad: linear-gradient(100deg, #b54d00, #a04400); --r-bar: 255, 145, 40; --r-shade: 181, 77, 0;
+}
+:root[data-theme="dark"][data-tint="zycord"], :root[data-theme="dark"] .tint[data-is="zycord"] { --g: #38dca2; --g-2: #0e382d; --r: #ff7089; --r-2: #421a2a; }
+:root[data-theme="dark"][data-tint="classic"], :root[data-theme="dark"] .tint[data-is="classic"] { --g: #62d64e; --g-2: #16360f; --r: #ff6f5c; --r-2: #451a14; }
+:root[data-theme="dark"][data-tint="eyes"], :root[data-theme="dark"] .tint[data-is="eyes"] { --g: #6cb6ff; --g-2: #10304f; --r: #ffa552; --r-2: #42280f; }
+/* The parts that are dark in both. */
+:root[data-tint="zycord"] :is(.devbar, .top, .side, .hero, #worth .tile:first-child) { --g: #45e0aa; --r: #ff7d94; }
+:root[data-tint="classic"] :is(.devbar, .top, .side, .hero, #worth .tile:first-child) { --g: #6ddc5a; --r: #ff7d6b; }
+:root[data-tint="eyes"] :is(.devbar, .top, .side, .hero, #worth .tile:first-child) { --g: #7cbeff; --r: #ffad61; }
+
+:root[data-tint] {
+  --buy-2: var(--g-2); --buy-grad: var(--g-grad); --buy-bar: var(--g-bar); --buy-shade: var(--g-shade);
+  --sell-2: var(--r-2); --sell-grad: var(--r-grad); --sell-bar: var(--r-bar); --sell-shade: var(--r-shade);
+}
+:root[data-tint], :root[data-tint] :is(.devbar, .top, .side, .hero, #worth .tile:first-child) { --buy: var(--g); --sell: var(--r); }
+:root[data-tint][data-up="red"] {
+  --buy-2: var(--r-2); --buy-grad: var(--r-grad); --buy-bar: var(--r-bar); --buy-shade: var(--r-shade);
+  --sell-2: var(--g-2); --sell-grad: var(--g-grad); --sell-bar: var(--g-bar); --sell-shade: var(--g-shade);
+}
+:root[data-tint][data-up="red"], :root[data-tint][data-up="red"] :is(.devbar, .top, .side, .hero, #worth .tile:first-child) { --buy: var(--r); --sell: var(--g); }
+
+/* The two arrows in the settings show a style before it is chosen. */
+.tint .rise, .tint[data-way="red"] .fall { color: var(--g); }
+.tint .fall, .tint[data-way="red"] .rise { color: var(--r); }

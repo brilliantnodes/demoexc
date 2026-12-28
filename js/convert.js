@@ -25,15 +25,45 @@ export function quote({ book, side, amount, lot, fee, den }) {
 }
 const min = (a, b) => (a < b ? a : b);
 
+// result is what an order for `asked` lots came to: whether "all", "part" or "none" of it traded, how much, for how
+// much, and the most its fee can be. The exchange rounds the fee of each fill down, and a discount makes it smaller.
+export function result({ asked, fills, fee, den }) {
+  const lots = fills.reduce((t, f) => t + BigInt(f.qty), 0n), total = fills.reduce((t, f) => t + BigInt(f.qty) * BigInt(f.price), 0n);
+  return { state: !lots ? "none" : lots < BigInt(asked) ? "part" : "all", lots, total, fee: (total * BigInt(fee)) / BigInt(den) };
+}
+
 // convertPage builds the page out of what app.js hands it. rows() are the account's coins (holdings.js), least() is
-// the smallest order the exchange takes, place(order) signs it, sends it and says what happened.
-export function convertPage({ h, S, coins, tusd, needAccount, rows, book, refreshBook, least, ask, toast, place, draw }) {
+// the smallest order the exchange takes, unlock() asks for the trading key, and place(order) signs the order, sends it
+// and gives { fills, why }: what traded, and why the rest did not if the trader's own order was in the way.
+export function convertPage({ h, S, coins, tusd, needAccount, rows, book, refreshBook, least, ask, modal, waiting, unlock, unopened, place, draw }) {
   const V = { side: 1, text: "" };
   const A = () => S.cfg.assets;
   const unitsOf = (asset, v) => fmt.fromUnits(v, coins()[asset].decimals), plain = (t) => t.replace(/,/g, "");
-  const micro = (v) => tusd((v / 100n) * 100n);
+  const micro = (v) => tusd((v / 100n) * 100n), most = (v) => micro(v + 99n); // to four places, the most rounded up
   const work = (amount) => quote({ book: book(), side: V.side, amount, lot: A().spotLot || 1, fee: S.cfg.maxFee, den: S.cfg.fees.den });
   const priceOf = (q) => fmt.rawToPrice(q.total / q.lots, A());
+
+  // report says in a window, until it is closed, whether the order was executed. A short message in the corner was
+  // easy to miss, and the balance on the page follows only with the next batch.
+  const MARKS = { all: ["ok", "✓", "Converted"], part: ["warn", "!", "Partly converted"], none: ["bad", "✕", "Not converted"], lost: ["warn", "?", "It is not known yet"] };
+  const report = (state, ...body) => {
+    const [kind, sign, title] = MARKS[state], done = h("button", { class: "btn", type: "button", onclick: () => box.close() }, state === "all" || state === "part" ? "Done" : "Close");
+    const box = modal(h("div", { class: `mark ${kind}`, "aria-hidden": "true" }, sign), h("h2", { class: "center" }, title), h("div", { id: "convertResult", "data-state": state, role: "status" }, body), h("div", { class: "actions" }, done));
+    done.focus();
+  };
+  const traded = (side, asked, { fills, why }) => {
+    const r = result({ asked, fills, fee: S.cfg.maxFee, den: S.cfg.fees.den }), lot = BigInt(A().spotLot || 1), zcd = (n) => `${unitsOf(0, n * lot)} ZCD`;
+    if (r.state === "none") return report("none", h("p", {}, "Your order was not executed. Nothing was taken from your account."),
+      h("p", { class: "muted" }, why || "When it arrived, nobody was left within 1% of the best price. You can try again at the price now."));
+    const row = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
+    report(r.state, h("p", {}, r.state === "all" ? "Your order was executed in full." : `Only a part of your order was executed: ${zcd(r.lots)} of ${zcd(asked)}. The rest stays in your account.`),
+      r.state === "part" && why ? h("p", { class: "muted" }, why) : null,
+      h("dl", { class: "kv" }, side === 1 ? [row("You got", h("b", {}, zcd(r.lots))), row("You paid at most", `${most(r.total + r.fee)} tUSD`)] : [row("You gave", zcd(r.lots)), row("You got at least", h("b", {}, `${micro(r.total - r.fee)} tUSD`))],
+        row("Price", `1 ZCD = ${priceOf(r)} tUSD`), row("Fee, at most", `${most(r.fee)} tUSD`)),
+      h("p", { class: "muted small" }, "Your balance shows it after the next batch."), h("p", { class: "muted small" }, "A trade is final once its batch is proven and settled on chain."));
+  };
+  const failed = (e) => (e.lost ? report("lost", h("p", {}, "The connection broke while your order was being sent, so it may or may not have been executed. Look at your balance after the next batch before you try again.")) :
+    report("none", h("p", {}, "Your order was not executed. Nothing was taken from your account."), h("p", { class: "muted" }, e.message)));
 
   return () => {
     const from = V.side === 1 ? 1 : 0, to = 1 - from, give = coins()[from].symbol, take = coins()[to].symbol;
@@ -66,7 +96,7 @@ export function convertPage({ h, S, coins, tusd, needAccount, rows, book, refres
       out.textContent = to === 1 ? micro(q.get) : unitsOf(0, q.get);
       line("Price", `1 ZCD = ${priceOf(q)} tUSD`);
       line("Fee, included", `${micro(q.fee)} tUSD (${fmt.pct(S.cfg.maxFee, S.cfg.fees.den)})`);
-      if (V.side === 1) line("You pay at most", `${micro(q.edge)} tUSD`); else line("You receive at least", `${micro(q.edge)} tUSD`);
+      if (V.side === 1) line("You pay at most", `${most(q.edge)} tUSD`); else line("You receive at least", `${micro(q.edge)} tUSD`);
       if (V.side === 0 && q.pay < v) line("Stays in your account", `${unitsOf(0, v - q.pay)} ZCD`);
       if (q.total < BigInt(least())) { err.textContent = `That is too little to convert. It has to be worth at least ${micro(BigInt(least()))} tUSD.`; return; }
       if (ready && v > free) {
@@ -80,19 +110,28 @@ export function convertPage({ h, S, coins, tusd, needAccount, rows, book, refres
       const q = now, side = V.side;
       if (!q) return;
       const gets = side === 1 ? `${unitsOf(0, q.get)} ZCD` : `${micro(q.get)} tUSD`, gives = side === 1 ? `${micro(q.pay)} tUSD` : `${unitsOf(0, q.pay)} ZCD`;
+      if (!(await ask(`Convert ${give} to ${take}?`, [
+        h("dl", { class: "kv", id: "convertCheck" }, h("dt", {}, "You give, about"), h("dd", {}, gives), h("dt", {}, "You get, about"), h("dd", {}, h("b", {}, gets)),
+          h("dt", {}, side === 1 ? "You pay at most" : "You receive at least"), h("dd", {}, `${side === 1 ? most(q.edge) : micro(q.edge)} tUSD`)),
+        h("p", { class: "muted small" }, "This is an estimate, not a fixed price. Prices can move until your order arrives. What cannot trade within 1% of the best price stays as it is, in your account.")], { confirm: "Convert" }))) return;
+      try { await unlock(); } catch (e) { unopened(e); return; }
+      waiting("Converting…", "Your order is on its way to the exchange.");
+      let tell, sent = false;
       try {
-        if (!(await ask(`Convert ${give} to ${take}?`, [
-          h("dl", { class: "kv", id: "convertCheck" }, h("dt", {}, "You give, about"), h("dd", {}, gives), h("dt", {}, "You get, about"), h("dd", {}, h("b", {}, gets)),
-            h("dt", {}, side === 1 ? "You pay at most" : "You receive at least"), h("dd", {}, `${micro(q.edge)} tUSD`)),
-          h("p", { class: "muted small" }, "This is an estimate, not a fixed price. Prices can move until your order arrives. What cannot trade within 1% of the best price stays as it is, in your account.")], { confirm: "Convert" }))) return;
         await refreshBook();
         const best = (side === 1 ? book()?.asks : book()?.bids)?.[0];
         if (!best || worse(side, BigInt(best.price), q.limit)) throw new Error("The price just moved. Look at the new amounts and try again.");
-        toast(await place({ side, limit: q.limit, qty: q.lots, rest: false, market: true }), "ok");
-        V.text = "";
-        await refreshBook();
-      } catch (e) { toast(e.message, "bad"); }
+        const t = await place({ side, limit: q.limit, qty: q.lots, rest: false, market: true });
+        sent = t.fills.length > 0;
+        tell = () => traded(side, q.lots, t);
+      } catch (e) {
+        sent = !!e.lost; // so that it is not sent a second time by a press
+        tell = () => failed(e);
+      }
+      await refreshBook();
+      if (sent) V.text = ""; // only now: prices that came in meanwhile have read the field again
       draw();
+      tell(); // after the page behind it is drawn, so that the window keeps the focus
     };
 
     const go = h("button", { class: "btn btn-lg mt", type: "button", id: "convertGo", disabled: true, onclick: submit }, `Convert ${give} to ${take}`);
@@ -111,7 +150,7 @@ export function convertPage({ h, S, coins, tusd, needAccount, rows, book, refres
       h("div", { class: "card mt convert", id: "convert" },
         h("label", { class: "field" }, h("span", {}, "You give"),
           h("div", { class: "input" }, amount = h("input", { inputmode: "decimal", placeholder: "0.00", value: V.text, id: "convertGive", autocomplete: "off", oninput: () => update() }), h("span", { class: "unit" }, give))),
-        row ? h("p", { class: "hint" }, `You have ${unitsOf(from, free)} ${give} free. `, useAll()) : null,
+        row ? h("p", { class: "hint" }, `You have ${S.veil(unitsOf(from, free))} ${give} free. `, useAll()) : null,
         h("div", { class: "flip" }, h("button", { type: "button", class: "tool", id: "convertFlip", title: "The other way round", "aria-label": "The other way round", onclick: flip }, "⇅")),
         h("div", { class: "field" }, h("span", { class: "label" }, "You get, about"), h("div", { class: "input" }, out, h("span", { class: "unit" }, take))),
         err, sum, go,
