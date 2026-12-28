@@ -1,0 +1,8 @@
+/* The page's own wallet, opened by a passkey (js/passkeywallet.js). */
+.choices { display: grid; gap: 10px; margin: 16px 0; }
+.choices .btn-link { justify-self: center; }
+.words { margin: 14px 0; padding: 12px 12px 12px 14px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 10px; list-style: none; counter-reset: word; border: 1px dashed var(--line); border-radius: 10px; background: var(--soft); }
+.words li { counter-increment: word; font-size: 14px; }
+.words li::before { content: counter(word) ". "; display: inline-block; min-width: 26px; color: var(--ink-3); font-size: 12px; user-select: none; }
+textarea#wordsIn { width: 100%; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); color: inherit; font-size: 14px; line-height: 1.6; }
+@media (max-width: 420px) { .words { grid-template-columns: repeat(2, 1fr); } }

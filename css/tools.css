@@ -1,0 +1,19 @@
+/* The calculator, the Convert page and the end date of an order (specs/order-tools.md). */
+.convert { max-width: 520px; }
+.convert output { flex: 1; min-width: 0; padding: 11px 12px; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+.convert .input input { font-size: 22px; }
+.flip { display: flex; justify-content: center; margin: 4px 0 8px; }
+.flip .tool { width: 42px; height: 42px; border-radius: 50%; font-size: 18px; }
+.end-field { margin-bottom: 14px; }
+.end-field select { width: 100%; }
+.end-field .input { margin-top: 8px; }
+.end-field .input[hidden], .end-field[hidden] { display: none; }
+.end-date input { min-height: 46px; color-scheme: light; }
+:root[data-theme="dark"] .end-date input { color-scheme: dark; }
+.calc-open { display: block; margin: -4px 0 14px; }
+.modal:has(#calcSum) { width: min(620px, 100%); }
+.calc-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; align-items: start; }
+.moves-seg button { padding: 7px 2px; font-size: 13px; }
+#calcSum .big { font-size: 17px; font-weight: 700; }
+#calcSum:empty { display: none; }
+@media (max-width: 560px) { .calc-grid { grid-template-columns: minmax(0, 1fr); } }

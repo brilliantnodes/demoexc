@@ -15,9 +15,9 @@ export function settings(store = globalThis.localStorage) {
   };
 }
 
-// settingsDialog is the window behind the button in the top bar. `alerts` is alerts.js and
-// `language` is lang.js.
-export function settingsDialog({ h, modal, toast, prefs, alerts, language }) {
+// settingsDialog is the window behind the button in the top bar. `alerts` is alerts.js, `phone` is
+// phonealerts.js and `language` is lang.js.
+export function settingsDialog({ h, modal, toast, prefs, alerts, phone, language }) {
   return () => {
     const now = prefs.get();
     const save = (change) => { if (!prefs.set(change)) toast("This browser does not keep settings.", "bad"); };
@@ -45,6 +45,7 @@ export function settingsDialog({ h, modal, toast, prefs, alerts, language }) {
         }
         save({ notify: el.checked });
       }),
+      phone.entry(() => box.close()),
       h("p", { class: "hint" }, "These settings are kept in this browser only."),
       h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => box.close() }, "Done")));
   };

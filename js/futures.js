@@ -1,15 +1,19 @@
 // The futures page: a long or short with a chosen leverage, the open positions, and the price at
 // which the exchange would close them. What an order does to the account comes from margin.js.
 import { marketChart } from "./chart.js";
+import { depthChart } from "./depth.js";
 import * as fmt from "./format.js";
 import { owed } from "./funding.js";
 import { group, grouper } from "./grouping.js";
 import { accountOf, after, closingPrice, fits, level, quotesOf } from "./margin.js";
 import { marketOrder, worse } from "./ticket.js";
 import { AMOUNT_STEP, stepper } from "./stepper.js";
+import { calculator } from "./calculator.js";
 import { closing as closingOf } from "./closing.js";
+import { endField } from "./enddate.js";
 import { mostLots, share, sizeBar } from "./sizebar.js";
 import { TRAIL } from "./programs.js";
+import { arranger } from "./panels.js";
 import { LOSS, PROFIT, stopOrder, stopsOf, wrong } from "./stops.js";
 import { atPrice, lostStops, triggerOrder } from "./trigger.js";
 import { margin as marginOf, title } from "./warnings.js";
@@ -29,9 +33,11 @@ export const contracts = (m) => ({
 const one = (dec) => fmt.fromUnits(1, dec, 0);
 
 // futuresPage builds the page out of what app.js hands it.
-export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, post, toast, ask, draw, needAccount, placeOrder, myOrders, modal, cancelOrder, loadOrders, redraw, alerts, bar, prefs, mine }) {
-  const F = { market: null, side: 1, type: "market", lev: 2n, price: "", money: "", trig: "", then: "market", part: "", loss: "", profit: "", more: false, only: false, reduce: false, data: null, book: null, seen: null };
+export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, api, post, toast, ask, draw, needAccount, placeOrder, myOrders, modal, cancelOrder, loadOrders, redraw, alerts, phone, bar, prefs, mine }) {
+  const F = { market: null, side: 1, type: "market", lev: 2n, price: "", money: "", trig: "", then: "market", part: "", loss: "", profit: "", more: false, only: false, reduce: false, end: { choice: "", text: "" }, data: null, book: null, seen: null };
+  const calculate = calculator({ h, S, api, modal, tusd });
   const chart = marketChart({ h, api, prefs, vault: () => S.cfg.vault, mine });
+  const depth = depthChart({ h, tusd });
   const steps = grouper(h, () => redraw("futuresBook", () => bookCard(now(), contracts(now()))));
   const markets = () => S.cfg.futures;
   const now = () => markets().find((m) => m.id === F.market) || markets()[0];
@@ -53,7 +59,7 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
     const [data, book] = await Promise.all([api(`api/futures${key}`).catch(() => null),
       S.route === "futures" ? api(`api/op/v1/book/${want}`).catch(() => null) : null]);
     if (data) { F.data = data; tellClosings(); }
-    if (book && want === F.market) F.book = book;
+    if (book && want === F.market) depth.whole(F.book = book);
   }
 
   // forget drops what is one account's, before the page changes to another.
@@ -136,6 +142,7 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
     const reduce = F.reduce;
     let amount, price, trigger, err, loss, profit;
     let shown = null, most = 0n;
+    const end = market ? null : endField(h, F.end, { now: clock });
     const sum = h("dl", { class: "kv sum" });
     const line = (k, v) => sum.append(h("dt", {}, k), h("dd", {}, v));
     const spot = h("p", { class: "hint" });
@@ -267,11 +274,13 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
           err.textContent = "The price just moved. Check the new worst price and press again.";
           return;
         }
+        const { until, bad } = end ? end.read() : { until: 0 };
+        if (bad) { err.textContent = bad; return; }
         const { qty, limit, stops, wait } = before || shown;
         if (wait && wait.below !== shown.wait.below) { err.textContent = "The price just went past your trigger. Check it and press again."; return; }
         const size = () => { const n = had(account()); return n < 0n ? -n : n; };
         const was = size();
-        toast(await placeOrder({ side: F.side, limit, qty, rest: wait ? wait.rest : !market, market: byMarket, fut: m.id, reduce, only: F.type === "limit" && F.only,
+        toast(await placeOrder({ side: F.side, limit, qty, rest: wait ? wait.rest : !market, market: byMarket, fut: m.id, reduce, only: F.type === "limit" && F.only, until,
           ...(wait ? { trig: wait.trig, below: wait.below } : {}) }), "ok");
         amount.value = F.money = F.part = F.trig = F.loss = F.profit = "";
         if (trigger) trigger.value = "";
@@ -290,6 +299,10 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
     const lev = h("div", { class: "seg many", role: "tablist" }, levels.map((l) => pick("", F.lev === l, `${l}x`, () => { F.lev = l; draw(); })));
     const head = [h("div", { class: "seg", role: "tablist" }, side(1, "Long (price up)", "buy"), side(0, "Short (price down)", "sell")),
       h("div", { class: "seg many", role: "tablist" }, type("market", "Market order"), type("limit", "Limit order"), type("stop", "Stop order"), type("more", "Advanced"))];
+    // The calculator starts from what the ticket says, and can put its trade back into it as a limit order.
+    head.push(h("button", { class: "btn-link small calc-open", type: "button", id: "calcOpen", disabled: F.data ? null : true, onclick: () => calculate({ m, u, levels, quotes, account: () => (ready ? account() : null),
+      start: { side: F.side, lev: F.lev, money: reduce ? "" : F.money, price: (F.type === "limit" && F.price) || plain(u.price(quotes().get(m.id).mark)) },
+      use: (c) => { Object.assign(F, { type: "limit", reduce: false }, c); draw(); } }) }, "Calculator: gain, loss and closing price"));
     if (F.type === "more") return moreTicket(m, u, head, { ready, had, shut });
     const card = h("div", { class: "card", id: "futuresTicket" }, head,
       waits ? [h("p", { class: "hint first" }, "It waits, out of the book, until the price now reaches your trigger. The trigger can be above or below."),
@@ -310,6 +323,7 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
         h("span", {}, "Reduce only", h("br"), h("span", { class: "muted small" }, `Never more than closing your ${open > 0n ? "long" : "short"} of ${u.amt(size)} ${u.sym}.`))) : null,
       F.type !== "limit" ? null : h("label", { class: "check" }, h("input", { type: "checkbox", checked: F.only ? true : null, onchange: (e) => { F.only = e.target.checked; } }),
         h("span", {}, "Only wait in the book, never trade right away", h("br"), h("span", { class: "muted small" }, "It is refused if it would match now. An order that waits pays the lower maker fee."))),
+      end?.el,
       reduce ? null : h("div", { class: "field" }, h("span", { class: "label" }, "Leverage"), lev),
       err = h("div", { class: "err" }),
       sum,
@@ -495,7 +509,8 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
       h("dl", { class: "kv" }, row("Your tUSD, gains and losses included", x?.equity), row("Set aside for open positions", x?.held), row("Free", x?.free),
         x?.waiting ? row("Of that, needed by your waiting orders", x.waiting < x.free ? x.waiting : x.free) : null),
       l !== null && l !== undefined && l !== false ? h("div", { class: `note ${low ? "warn" : "info"} mt` }, h("div", {}, "Your tUSD is ", h("b", {}, fmt.pct(l, 10000n).replace(/(\.\d)\d*%/, "$1%")),
-        ` of what your positions are worth. Below ${fmt.pct(mm, 10000)} the exchange starts closing them.`)) : null);
+        ` of what your positions are worth. Below ${fmt.pct(mm, 10000)} the exchange starts closing them.`)) : null,
+      x && phone.offered() && !phone.on() ? h("p", { class: "mt" }, h("button", { class: "btn-link small", type: "button", onclick: () => phone.open() }, "Warn me on my phone when it runs low")) : null);
   }
 
   // margin is what the warnings go by; null without an account or prices.
@@ -536,6 +551,21 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
   // tabs are the markets one press away: all of them if they are few. The list has the others.
   const tabs = (m) => (markets().length <= 5 ? markets() : [...new Set([m, ...markets()])].slice(0, 5));
 
+  // The ticket, the margin, the positions and the orders cannot be hidden: a trader has to see what is at stake.
+  const at = (f) => () => { const m = now(); return f(m, contracts(m)); };
+  const panels = arranger({ h, prefs, draw, page: "futures", extra: "depth",
+    start: { rows: [[{ p: ["chart"] }, { p: ["trades"] }], [{ p: ["book"] }, { p: ["ticket"] }, { p: ["margin", "depth"] }], [{ p: ["positions"] }], [{ p: ["orders"] }]], off: ["depth"] },
+    all: {
+      chart: { name: "Price chart", w: 3, min: 380, wide: true, hides: true, el: at((m, u) => chart.view(m.id, u).chart) },
+      trades: { name: "Latest trades", w: 1, min: 300, hides: true, el: at((m, u) => chart.view(m.id, u).trades) },
+      book: { name: "Order book", w: 1, min: 260, hides: true, el: at(bookCard) },
+      ticket: { name: "Order form", w: 1.15, min: 300, el: at(ticket) },
+      margin: { name: "Your margin", w: 1, min: 280, el: at((m) => [marginCard(), mover(m)]) },
+      depth: { name: "Depth chart", w: 1, min: 280, hides: true, el: at((m, u) => depth.view(m.id, u)) },
+      positions: { name: "Your positions", w: 3, min: 380, wide: true, el: () => [positions(), messages()] },
+      orders: { name: "Your futures orders", w: 3, min: 380, wide: true, el: () => [programs(), myOrders(true)] },
+    } });
+
   function view() {
     if (!markets().length) return h("div", {}, h("h1", {}, "Futures"), h("div", { class: "note info" }, "Futures are not open on this exchange."));
     const m = now(), u = contracts(m);
@@ -545,14 +575,9 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
       needAccount(),
       F.data?.note ? h("div", { class: "note warn mt" }, F.data.note) : null,
       F.data?.markets.find((x) => x.id === m.id)?.open === false ? h("div", { class: "note warn mt" }, `${m.symbol} futures take only orders that make a position smaller right now.`) : null,
-      bar(m.id),
+      bar(m.id, panels.tools()),
       h("div", { class: "seg wide-tabs mt", role: "tablist" }, tabs(m).map((x) => pick("", x.id === m.id, x.symbol + (F.data ? `  ${contracts(x).price(quotes().get(x.id).mark)}` : ""), () => choose(x.id)))),
-      chart.view(m.id, u),
-      h("div", { class: "trade-grid mt" }, bookCard(m, u), ticket(m, u), h("div", { class: "stack" }, marginCard(), mover(m))),
-      h("div", { class: "mt" }, positions()),
-      messages(),
-      programs(),
-      h("div", { class: "mt" }, myOrders(true)));
+      panels.view());
   }
 
   // tell takes an event of the live feed (feed.js).
@@ -560,9 +585,10 @@ export function futuresPage({ h, advanced, programs, placeMany, S, tusd, api, po
     if (name === "trades") chart.tell(data.market, data.trades);
     else if (data.market === F.market) {
       F.book = data;
+      depth.tell(data);
       redraw("futuresBook", () => bookCard(now(), contracts(now())));
     }
   }
 
-  return { choose, lines, marketsNow: () => F.data?.markets, view, refresh, forget, money, margin, tell, positions, stopsFor, keepStops, positionsNow: () => F.data?.account?.positions, market: () => now()?.id ?? null };
+  return { held: () => panels.held(), choose, lines, marketsNow: () => F.data?.markets, view, refresh, forget, money, margin, tell, positions, stopsFor, keepStops, positionsNow: () => F.data?.account?.positions, market: () => now()?.id ?? null };
 }

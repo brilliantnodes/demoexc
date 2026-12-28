@@ -1,6 +1,7 @@
 // The forms for the advanced orders and the card that shows those at work. programs.js counts, runner.js runs
 // them, specs/advanced-orders.md says how they behave.
 import * as fmt from "./format.js";
+import { endField } from "./enddate.js";
 import { BETWEEN, CHASE, PARTS, TRAIL, TWAP, average, chaseTo, ladder, parts, trailTo, value } from "./programs.js";
 import { DONE, PAUSED, RUN } from "./runner.js";
 import { share, sizeBar } from "./sizebar.js";
@@ -15,8 +16,8 @@ const plain = (t) => t.replace(/,/g, "");
 
 // advanced builds both. `run` is the runner, unitOf(fut) says how a market's amounts and prices read, `limits()`
 // gives the exchange's smallest order in quote units, `unlock` asks for the trading key, `draw` draws the page.
-export function advanced({ h, toast, run, unitOf, tusd, limits, unlock, draw }) {
-  const A = { kind: SCALE, amount: "", from: "", to: "", n: "5", skew: 1, only: true, minutes: "30", vary: false, worst: "", dist: "2", reduce: false, market: null };
+export function advanced({ h, clock, toast, run, unitOf, tusd, limits, unlock, draw }) {
+  const A = { kind: SCALE, amount: "", from: "", to: "", n: "5", skew: 1, only: true, minutes: "30", vary: false, worst: "", dist: "2", reduce: false, market: null, end: { choice: "", text: "" } };
   const micro = (v) => `${tusd((BigInt(v) / 10000n) * 10000n)} tUSD`;
 
   // form is the body of the trading form. c: what the page around it knows
@@ -31,6 +32,7 @@ export function advanced({ h, toast, run, unitOf, tusd, limits, unlock, draw }) 
     const closes = !!pos && pos > 0n !== buy; // this side makes the open position smaller
     if (!closes) A.reduce = false;
     let amount, err, most = 0n, order = null;
+    const end = endField(h, A.end, { now: clock }); // for the orders of a scale, which wait in the book
     const sum = h("dl", { class: "kv sum" });
     const line = (k, v) => sum.append(h("dt", {}, k), h("dd", {}, v));
     const levels = () => { const b = c.book(); return { own: (buy ? b?.bids : b?.asks)?.[0]?.price, other: (buy ? b?.asks : b?.bids)?.[0]?.price }; };
@@ -135,11 +137,12 @@ export function advanced({ h, toast, run, unitOf, tusd, limits, unlock, draw }) 
         if (!err.textContent) err.textContent = A.kind === SCALE ? "Enter an amount and two prices." : A.kind === CHASE ? "Enter an amount and a worst price." : "Enter an amount.";
         return;
       }
-      const p = order;
+      const p = order, { until, bad } = p.kind === SCALE ? end.read() : { until: 0 };
+      if (bad) { err.textContent = bad; return; }
       try {
         await unlock();
         if (p.kind === SCALE) {
-          const { good, why } = await c.place(p.orders.map((o) => ({ ...o, side, rest: true, only: A.only, fut: id, reduce: A.reduce })));
+          const { good, why } = await c.place(p.orders.map((o) => ({ ...o, side, rest: true, only: A.only, fut: id, reduce: A.reduce, until })));
           if (!good) throw new Error(`No order was placed. ${why}`);
           toast(good === p.orders.length ? `${good} orders are placed.` : `${good} of ${p.orders.length} orders are placed. The others were refused: ${why}`, good === p.orders.length ? "ok" : "bad");
         } else {
@@ -163,7 +166,7 @@ export function advanced({ h, toast, run, unitOf, tusd, limits, unlock, draw }) 
         input("from", "First price", "tUSD", money(() => levels().own))[0], input("to", "Last price", "tUSD", money(() => levels().own))[0], input("n", "Number of orders", "orders", whole("5"), { inputmode: "numeric" })[0],
         field.amount, bar.el,
         h("div", { class: "field" }, h("span", { class: "label" }, "Size of the last order, against the first"), pickOf("skew", [[1, "The same"], [2, "2 times"], [3, "3 times"], [5, "5 times"]])),
-        box("only", "Only wait in the book, never trade right away", "Then all of them pay the lower maker fee.")],
+        box("only", "Only wait in the book, never trade right away", "Then all of them pay the lower maker fee."), end.el],
       [TWAP]: () => [
         h("p", { class: "hint first" }, "Trades a large amount in small parts over time (TWAP), so that it moves the price less."),
         field.amount, bar.el,

@@ -2,6 +2,7 @@
 import * as fmt from "./format.js";
 import * as ks from "./keystore.js";
 import * as sf from "./secondfactor.js";
+import { authenticators, codeInput, digits } from "./authenticator.js";
 import * as signer from "./signer.js";
 import { ZcdWallet, SandboxWallet, sleep } from "./wallet.js";
 import { render as renderMarkdown } from "./markdown.js";
@@ -15,15 +16,23 @@ import { covers, left, marketOrder, needs, replacement, worse } from "./ticket.j
 import { ownInTheWay } from "./ownorder.js";
 import { AMOUNT_STEP, stepper } from "./stepper.js";
 import { cancelAll, inParts } from "./bulk.js";
+import { convertPage } from "./convert.js";
+import { choiceOf, endField, localText } from "./enddate.js";
 import { mostLots, share, sizeBar } from "./sizebar.js";
 import { kindOf, LOSS } from "./stops.js";
 import { marketChart } from "./chart.js";
+import { depthChart } from "./depth.js";
+import { arranger } from "./panels.js";
 import { words } from "./reasons.js";
 import { live as liveFeed } from "./feed.js";
 import { contracts, futuresPage } from "./futures.js";
 import { words as guardWords } from "./guard.js";
+import { sharedVaults } from "./sharedvaults.js";
+import { dollarBridge } from "./bridge.js";
+import { passkeyWallet } from "./passkeywallet.js";
 import { ask as askNotices, BELOW, FINE, look, RISK, WARN, words as warningWords } from "./warnings.js";
 import { alerts as makeAlerts } from "./alerts.js";
+import { phoneAlerts } from "./phonealerts.js";
 import { settings, settingsDialog } from "./settings.js";
 import { translation } from "./lang.js";
 import { group, grouper } from "./grouping.js";
@@ -44,7 +53,7 @@ function h(tag, attrs = {}, ...kids) {
     else if (k === "text") n.textContent = v;
     else n.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of kids.flat()) {
+  for (const c of kids.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
     n.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
@@ -65,6 +74,7 @@ const S = {
   side: 1,
   orderPrice: "",
   orderType: "limit", // or "market"
+  end: { choice: "", text: "" }, // how long a limit order waits (enddate.js)
   route: "start",
   depositAsset: 0, // the coin chosen in each menu, an index into coins()
   withdrawAsset: 0,
@@ -130,30 +140,42 @@ const prefs = settings();
 const language = translation();
 language.use(prefs.get().lang);
 const alerts = makeAlerts({ prefs, name: () => document.title, say: language.say });
+const phone = phoneAlerts({ h, S, post, modal, toast, prefs, book: () => alerts.book(S.cfg.vault), unlock: () => unlockKey(), draw: (soft) => draw(soft),
+  sign: (key, r) => signer.signAlerts(key, S.cfg.chainId, S.cfg.vault, r) });
 
 // ---------------------------------------------------------------- trading key
 
 const validBox = (box) => ks.valid(box) || (sf.valid(box) && ks.valid({ ...box, v: 1 }));
 
 // openKey asks for what opens a stored trading key, the one in use unless `box` is another account's:
-// the passcode, and the passkey (or the recovery code) if the trader has turned the second factor on.
+// the passcode, and with the second factor on the authenticator's code or the passkey (or the recovery code).
 function openKey({ title, text, confirm, box = S.box }) {
-  const two = sf.isProtected(box);
+  if (own.owns(box)) return own.openKey(box);
+  const second = sf.method(box), app = second === "authenticator", phone = box.passkey?.phone && !sf.handheld();
+  const without = app ? "I do not have my authenticator: use the recovery code" : "I do not have my passkey: use the recovery code";
   return new Promise((resolve, reject) => {
-    let pass, code, codeField, other, err, btn;
-    let recovery = false;
-    const label = () => (two && !recovery ? `${confirm} with passkey` : confirm);
+    let pass, now, nowField, code, codeField, scan, other, err, btn;
+    let recovery = false, share = null, mine = 0;
+    const label = () => (second === "passkey" && !recovery ? `${confirm} with passkey` : confirm);
     const go = async () => {
       err.textContent = "";
       if (!pass.value) { err.textContent = "Enter your passcode."; return; }
       if (recovery && !sf.plainCode(code.value)) { err.textContent = "A recovery code has 25 letters and digits."; return; }
+      const six = digits(now?.value);
+      if (app && !recovery && !share && !six) { err.textContent = "The code has six digits."; return; }
       btn.disabled = true;
-      btn.textContent = two && !recovery ? "Follow your device…" : "Opening…";
+      btn.textContent = second === "passkey" && !recovery ? "Follow your device…" : "Opening…";
       try {
-        const secret = two ? await sf.openProtected(box, pass.value, recovery ? code.value : "") : await ks.open(box, pass.value);
-        const pub = await signer.publicKey(secret);
+        if (app && !recovery && !share) { // once only: after a mistyped passcode the code need not be given again
+          const got = await codes.open(box.authenticator.id, six).catch((e) => { mine++; throw e; });
+          share = got.share;
+          now.disabled = true;
+          if (got.wrong > mine) toast(`${got.wrong} wrong codes were tried since you last opened this key. If that was not you, somebody has a copy of the key's file: turn the second factor off and on again.`, "bad");
+        }
+        const key = second ? await sf.openProtected(box, pass.value, recovery ? { code: code.value } : { share }) : { secret: await ks.open(box, pass.value) };
+        const pub = await signer.publicKey(key.secret);
         if (pub.x !== box.x || pub.y !== box.y) throw new Error("The stored key does not match its public key.");
-        const out = { secret, pass: pass.value };
+        const out = { ...key, pass: pass.value };
         m.close();
         resolve(out);
       } catch (e) { err.textContent = e.message; }
@@ -165,22 +187,30 @@ function openKey({ title, text, confirm, box = S.box }) {
       h("h2", {}, title), h("p", { class: "muted" }, text),
       h("label", { class: "field" }, h("span", {}, "Passcode"),
         h("div", { class: "input" }, pass = h("input", { type: "password", autocomplete: "current-password", onkeydown: enter }))),
+      app ? nowField = h("label", { class: "field" }, h("span", {}, "Six digits from your authenticator app"),
+        h("div", { class: "input" }, now = codeInput(h, enter))) : null,
+      scan = h("p", { class: "hint", hidden: !phone }, sf.PHONE),
       codeField = h("label", { class: "field", hidden: true }, h("span", {}, "Recovery code"),
         h("div", { class: "input" }, code = h("input", { class: "mono", autocomplete: "off", spellcheck: "false", placeholder: "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", onkeydown: enter }))),
       err = h("div", { class: "err" }),
-      two ? other = h("button", { class: "btn-link small", type: "button", onclick: () => {
+      second ? other = h("button", { class: "btn-link small", type: "button", onclick: () => {
         recovery = !recovery;
         codeField.hidden = !recovery;
-        other.textContent = recovery ? "Use the passkey" : "I do not have my passkey: use the recovery code";
+        if (app) nowField.hidden = recovery;
+        scan.hidden = !phone || recovery;
+        other.textContent = !recovery ? without : app ? "Use the authenticator app" : "Use the passkey";
         btn.textContent = label();
         err.textContent = "";
-      } }, "I do not have my passkey: use the recovery code") : null,
+      } }, without) : null,
       h("div", { class: "actions" },
         h("button", { class: "btn btn-ghost", type: "button", onclick: () => { m.close(); reject(new Error("The trading key stays locked.")); } }, "Cancel"),
         btn = h("button", { class: "btn", type: "button", onclick: go }, label())));
-    setTimeout(() => pass.focus(), 30);
+    setTimeout(() => { if (document.activeElement !== now) pass.focus(); }, 30); // not from under someone who types already
   });
 }
+
+// The passcode's window has said itself why the key stays locked; a passkey has no window here.
+const notOpened = (e) => { if (own.owns(S.box)) toast(e.message, "bad"); };
 
 async function unlockKey() {
   if (S.key) return S.key;
@@ -231,20 +261,58 @@ function lockKeys() {
   toast("Trading key locked.");
 }
 
-// addPasskey turns the second factor on: a passkey, then a recovery code. Nothing is stored until
-// the trader has shown that they wrote the code down.
+const codes = authenticators({ h, modal, post, on: () => S.cfg.authenticator, test: () => !live() });
+
+// What this site and the key are called on the trader's device.
+const siteName = () => ("Zycord software demo");
+const keyName = () => `Trading key ${S.box.x.slice(2, 10)}`;
+
+// addAuthenticator turns the second factor on with an authenticator app, addPasskey with a passkey. Then
+// comes a recovery code. Nothing is stored until the trader has shown that they wrote it down.
+async function addAuthenticator() {
+  try {
+    if (!(await ask("Protect your trading key with an authenticator app?", [
+      h("p", {}, "From then on it takes two things to unlock your trading key: your passcode, and the six digits that an app on your phone shows. Someone who copies this browser's files and knows your passcode still cannot trade for you."),
+      h("p", { class: "muted" }, "You need an authenticator app: Google Authenticator, Microsoft Authenticator, Authy or another one. They are free.")], { confirm: "Continue" }))) return;
+    const { secret, pass } = await openKey({ title: "Your passcode first", confirm: "Continue", text: "The app's code is added to it, so you will need both." });
+    const app = await codes.setUp(siteName(), keyName());
+    if (!app) return;
+    const code = sf.newCode();
+    const box = await sf.protectWithCode(secret, S.box, pass, app, code);
+    if (!(await showCode(code, true))) {
+      codes.forget(app.id, app.share);
+      toast("The second factor is not on. You can delete the new entry in your authenticator app.", "bad");
+      return;
+    }
+    keepBox(box);
+    toast("The second factor is on. Download a new backup and delete older ones: they open with the passcode alone.", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+// wherePasskey asks for the place of the new passkey: true for a phone, false for here, null for none.
+const wherePasskey = () => new Promise((resolve) => {
+  const pick = (v) => () => { m.close(); resolve(v); };
+  const m = modal(h("h2", {}, "Protect your trading key with a passkey?"),
+    h("p", {}, "From then on it takes two things to unlock your trading key: your passcode, and this computer's own screen lock, your phone or a security key. Someone who copies this browser's files and knows your passcode still cannot trade for you."),
+    h("p", {}, "You will be asked twice: once to make it, once to check that it works."),
+    sf.handheld() ? h("div", { class: "choices" }, h("button", { class: "btn", type: "button", onclick: pick(false) }, "Continue")) : [h("p", {}, "Where do you want to keep it?"), h("div", { class: "choices" },
+      h("button", { class: "btn", type: "button", onclick: pick(true) }, "On my phone, with a QR code"),
+      h("button", { class: "btn btn-ghost", type: "button", onclick: pick(false) }, "On this computer or a security key"))],
+    h("p", { class: "hint" }, "The phone needs a screen lock, and an iPhone needs iOS 18.4 or newer."),
+    h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: pick(null) }, "Cancel")));
+});
+
 async function addPasskey() {
   const no = sf.obstacle();
   if (no) { toast(no, "bad"); return; }
   try {
-    if (!(await ask("Protect your trading key with a passkey?", [
-      h("p", {}, "From then on it takes two things to unlock your trading key: your passcode, and this computer's own screen lock, your phone or a security key. Someone who copies this browser's files and knows your passcode still cannot trade for you."),
-      h("p", {}, "Your browser now asks where to keep the passkey. It asks twice: once to make it, once to check that it works.")], { confirm: "Continue" }))) return;
+    const phone = await wherePasskey();
+    if (phone === null) return;
     const { secret, pass } = await openKey({ title: "Your passcode first", confirm: "Continue", text: "The passkey is added to it, so you will need both." });
-    const w = waiting("Follow your browser and device", "Choose this computer, a phone or a security key.");
+    const w = waiting("Follow your browser and device", phone ? sf.PHONE : "Choose this computer or a security key.");
     let passkey;
     try {
-      passkey = await sf.createPasskey(`Trading key ${S.box.x.slice(2, 10)}`, "Zycord software demo");
+      passkey = await sf.createPasskey(keyName(), siteName(), phone);
     } finally { w.close(); }
     const code = sf.newCode();
     const box = await sf.protect(secret, S.box, pass, passkey, code);
@@ -254,16 +322,18 @@ async function addPasskey() {
   } catch (e) { toast(e.message, "bad"); }
 }
 
-function showCode(code) {
+function showCode(code, app = false) {
   return new Promise((resolve) => {
     let again, err;
     const m = modal(h("h2", {}, "Write down your recovery code"),
-      h("p", {}, "If you lose the passkey, this code and your passcode open your trading key. Keep it on paper, away from this computer. It is shown only now."),
+      h("p", {}, app ? "If you lose your phone or the app, this code and your passcode open your trading key. Keep it on paper, away from this computer. It is shown only now." :
+        "If you lose the passkey, this code and your passcode open your trading key. Keep it on paper, away from this computer. It is shown only now."),
       h("p", { class: "code mono", id: "recoveryCode" }, code),
       h("label", { class: "field" }, h("span", {}, "Type its last five characters"),
         h("div", { class: "input" }, again = h("input", { class: "mono", autocomplete: "off", spellcheck: "false" }))),
       err = h("div", { class: "err" }),
-      h("p", { class: "hint" }, "Without the passkey and the code, the key is lost, but not your money: your wallet can ask for your exit from Account safety."),
+      h("p", { class: "hint" }, app ? "Without the app and the code, the key is lost, but not your money: your wallet can ask for your exit from Account safety." :
+        "Without the passkey and the code, the key is lost, but not your money: your wallet can ask for your exit from Account safety."),
       h("div", { class: "actions" },
         h("button", { class: "btn btn-ghost", type: "button", onclick: () => { m.close(); resolve(false); } }, "Cancel"),
         h("button", { class: "btn", type: "button", onclick: () => {
@@ -274,16 +344,19 @@ function showCode(code) {
   });
 }
 
-async function removePasskey() {
+async function removeSecond() {
+  const app = S.box.authenticator;
   try {
-    const { secret, pass } = await openKey({ title: "Turn off the second factor?", confirm: "Turn off",
+    const { secret, pass, share } = await openKey({ title: "Turn off the second factor?", confirm: "Turn off",
       text: "Your passcode alone will then unlock your trading key. To move to another phone or security key, turn it off here and on again." });
     keepBox({ ...(await ks.seal(secret, S.box, pass, S.box.vault)), created: S.box.created });
-    toast("The second factor is off. You can delete the passkey on your device.", "ok");
+    if (app) codes.forget(app.id, share);
+    toast(app ? "The second factor is off. You can delete the entry in your authenticator app." : "The second factor is off. You can delete the passkey on your device.", "ok");
   } catch (e) { toast(e.message, "bad"); }
 }
 
 function createKey() {
+  if (own.on()) { own.again(); return; }
   let p1, p2, err, btn;
   const go = async () => {
     if (p1.value.length < 10) { err.textContent = "Use at least 10 characters."; return; }
@@ -296,7 +369,7 @@ function createKey() {
       S.key = k.key;
       m.close();
       keepBox(box);
-      toast("Trading key created. Download a backup and add a passkey from Account safety.", "ok");
+      toast("Trading key created. Download a backup and turn on the second factor in Account safety.", "ok");
       refreshAccount();
       draw();
     } catch (e) {
@@ -351,7 +424,8 @@ function downloadBackup(box = S.box) {
   document.body.append(a);
   a.click();
   a.remove();
-  toast(sf.isProtected(box) ? "Backup downloaded. It opens with your passcode and your passkey or recovery code." : "Backup downloaded. It is encrypted with your passcode; keep both safe.");
+  toast({ authenticator: "Backup downloaded. It opens with your passcode and your authenticator or recovery code.",
+    passkey: "Backup downloaded. It opens with your passcode and your passkey or recovery code." }[sf.method(box)] || "Backup downloaded. It is encrypted with your passcode; keep both safe.");
 }
 
 // ---------------------------------------------------------------- owner wallet actions
@@ -387,14 +461,24 @@ function howToConnect() {
     h("b", {}, "Site connections"), ". Then press Connect wallet here and approve the request on the wallet's screen."));
 }
 
+// commandOnly shows the command for a call that the wallet program cannot take from a page.
+const commandOnly = (req) => new Promise((_, reject) => {
+  const m = modal(h("h2", {}, req.title),
+    h("div", { class: "note warn" }, "Your Zycord wallet cannot take this step from a page yet. This does it from the command line."),
+    h("pre", { class: "cli" }, req.cli),
+    h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => { m.close(); reject(new Error("Not sent from this page.")); } }, "Close")));
+});
+
 // act runs one owner-wallet action and resolves when the wallet (or the sandbox) has sent it.
 async function act(action, params, title, explain) {
+  if (own.on()) return own.act(action, params);
   if (!live()) {
     const nums = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, typeof v === "string" && /^\d+$/.test(v) ? Number(v) : v]));
     return S.wallet.act({ action, ...nums });
   }
   const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
   const req = await api(`api/tx/${action}?${q}`);
+  if (req.open) await commandOnly(req); // it goes on no further
   if (!S.wallet.connected) {
     await new Promise((resolve, reject) => {
       const m = modal(h("h2", {}, req.title), h("p", {}, explain),
@@ -423,7 +507,10 @@ async function refreshAccount() {
   if (!S.box) { S.account = null; return; }
   const { x } = S.box;
   try {
-    S.account = { ...await api(`api/account?x=${x}&y=${S.box.y}`), x };
+    const [account] = await Promise.all([api(`api/account?x=${x}&y=${S.box.y}`), own.refresh()]);
+    // Somebody else may have registered this wallet's trading key first. Such an account is not the customer's.
+    S.account = own.owns(S.box) && account.found && !own.mine(account) ? { found: false, taken: true, x } : { ...account, x };
+    S.account.wallet ||= own.holds();
   } catch (e) {
     // Nothing was learned about the account: keep what this page last knew of it.
     S.account = S.account?.x === x ? { ...S.account, error: e.message } : { found: false, x, error: e.message };
@@ -431,14 +518,14 @@ async function refreshAccount() {
 }
 
 async function refreshBook() {
-  try { S.book = await api("api/op/v1/book/0"); } catch { /* keep the last book */ }
+  try { spotDepth.whole(S.book = await api("api/op/v1/book/0")); } catch { /* keep the last book */ }
 }
 
 // feed brings the book and the trades of the market on the screen as they change.
 const feed = liveFeed("api/op/v1/feed", (name, data) => {
   if (S.route === "futures") futures.tell(name, data);
   else if (name === "trades") spotChart.tell(data.market, data.trades);
-  else { S.book = data; redraw("book", spotBook); }
+  else { S.book = data; spotDepth.tell(data); redraw("book", spotBook); if (S.route === "convert") S.refreshTicket?.(); }
 });
 
 // redraw draws one card again, unless the trader is pressing something in it.
@@ -448,7 +535,7 @@ function redraw(id, card) {
 }
 
 // refreshMarket reads the book of the page that shows one.
-const refreshMarket = () => (S.route === "accounts" ? accounts.refresh() : S.route === "trade" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : null]) : null);
+const refreshMarket = () => (S.route === "accounts" ? accounts.refresh() : S.route === "vaults" ? vaults.refresh() : S.route === "trade" || S.route === "convert" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : bridge.refresh()]) : null);
 
 // refreshMoves reads the account's deposits and withdrawals, for the pages that list them.
 const showsMoves = () => S.route === "wallet" || S.route === "funds";
@@ -506,12 +593,12 @@ async function refreshWaiting() {
   const orders = loadOrders();
   const news = applyStates(orders, states, seqs, settled);
   saveOrders(orders);
-  for (const { o, good } of news.slice(-3)) {
+  for (const { o, good, ended } of news.slice(-3)) {
     const u = unit(o);
     const { result, note } = describe(o, u.amt, u.sym);
     const text = `Your order to ${o.side === 1 ? "buy" : "sell"} ${u.amt(o.qty)} ${u.sym}: ${note || result}`;
-    toast(text, good ? "ok" : "bad");
-    alerts.tell(good ? "good" : "bad", text);
+    toast(text, good ? "ok" : ended ? "" : "bad");
+    alerts.tell(good || ended ? "good" : "bad", text);
   }
 }
 
@@ -556,15 +643,16 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
-    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), showsMoves() || S.route === "fees" || S.route === "accounts" ? refreshMarket() : null]);
+    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), showsMoves() || S.route === "fees" || S.route === "accounts" || S.route === "vaults" || S.route === "convert" ? refreshMarket() : null]);
     await refreshElsewhere();
     await refreshNotices();
     await refreshVoided();
     await run.step().catch(() => {}); // a browser that keeps nothing
     await refreshWaiting();
     renderChrome();
-    if (!document.querySelector(".modal-wrap:not([hidden])") && !document.activeElement?.matches("input, select[data-open]")) draw(true);
-    else if (S.route === "trade" || S.route === "futures") { // typing: keep the form, but not old prices
+    if (Date.now() - scrolled < 400) { /* never under a moving page: the next tick draws it */ }
+    else if (!document.querySelector(".modal-wrap:not([hidden])") && !document.activeElement?.matches("input, select[data-open]")) draw(true);
+    else if (S.route === "trade" || S.route === "futures" || S.route === "convert") { // typing: keep the form, but not old prices
       S.refreshTicket?.();
       redraw("programs", programs);
     }
@@ -600,7 +688,7 @@ function renderWarning() {
   box.hidden = !w;
   box.replaceChildren(...(w ? [h("div", { class: `note ${now.level === WARN ? "warn" : "bad"}`, "data-level": now.level }, h("div", {},
     h("b", {}, `${w.title}. `), w.have, " ", w.act, h("div", { class: "small" }, RISK),
-    h("div", { class: "links" }, h("a", { href: "#/futures" }, now.level === BELOW ? "See your positions" : "Close part of a position"), h("a", { href: "#/funds" }, "Deposit"))))] : []));
+    h("div", { class: "links" }, h("a", { href: "#/futures" }, now.level === BELOW ? "See your positions" : "Close part of a position"), h("a", { href: "#/funds" }, "Deposit"), phone.offered() && !phone.on() ? h("button", { class: "btn-link", type: "button", onclick: () => phone.open() }, "Warn me on my phone too") : null)))] : []));
 }
 
 // renderGuard says that the exchange has stopped the account, and what its owner can do: both ways out.
@@ -611,10 +699,11 @@ function renderGuard() {
   box.dataset.code = code;
   box.hidden = !stop;
   if (!stop) { box.replaceChildren(); return; }
-  const w = guardWords(stop, zcd);
+  const w = guardWords(stop, zcd, S.account.round !== undefined);
   box.replaceChildren(h("div", { class: "note bad" }, h("div", {},
-    h("b", {}, `${w.title} `), w.what, h("p", {}, w.theirs), h("p", {}, w.mine),
-    h("div", { class: "links" }, h("a", { href: "#/funds" }, "Take everything out"),
+    h("b", {}, `${w.title} `), w.what, h("p", {}, w.theirs), w.mine ? h("p", {}, w.mine) : null,
+    h("div", { class: "links" }, w.mine ? h("a", { href: "#/funds" }, "Take everything out") : h("a", { href: "#/vaults" }, "Open Shared vaults"),
+      !w.mine ? null :
       h("button", { class: "btn-link", type: "button", onclick: () => confirmTrades(stop) }, "It was me, trade again")))));
 }
 
@@ -635,21 +724,23 @@ function renderChrome() {
   renderWarning();
   $("net").replaceChildren(h("span", { class: "dot" }), S.cfg.mode === "sandbox" ? "Sandbox · test tokens" : `${S.cfg.network} · test tokens`);
   const wb = $("walletBtn");
-  if (!live()) { wb.textContent = "Sandbox wallet"; wb.disabled = true; wb.title = "In this demo the page plays your wallet."; }
+  if (own.on()) { wb.textContent = "Your wallet ✓"; wb.disabled = false; wb.title = "It opens with your passkey."; wb.onclick = () => { location.hash = "#/wallet"; }; }
+  else if (!live()) { wb.textContent = "Sandbox wallet"; wb.disabled = true; wb.title = "In this demo the page plays your wallet."; }
   else { wb.textContent = S.wallet.connected ? "Wallet connected ✓" : "Connect wallet"; wb.onclick = connectWallet; }
   const chip = $("keyChip");
   chip.hidden = !S.box;
   if (S.box) {
     const acct = S.account?.found ? accounts.label() : S.account?.error ? "Account not read yet" : "Not registered";
     chip.replaceChildren(S.key ? `🔓 ${acct}` : `🔒 ${acct} · unlock`);
-    chip.onclick = () => (S.key ? (location.hash = "#/accounts") : unlockKey().catch(() => {}));
+    chip.onclick = () => (S.key ? (location.hash = "#/accounts") : unlockKey().catch(notOpened));
   }
   const st = S.status;
   $("sideFoot").replaceChildren(
     h("div", {}, h("b", {}, "Batch "), st && !st.error ? `#${st.batch}` : "…"),
-    h("div", {}, st?.frozen ? "Vault frozen" : st?.paused ? "Paused" : st && !st.error ? `Updated ${fmt.ago(Date.now() / 1000 - st.batchTime)} ago` : ""),
+    h("div", {}, st?.frozen ? "Vault frozen" : st?.paused ? "Paused" : st && !st.error && st.batchTime ? `Updated ${fmt.ago(Date.now() / 1000 - st.batchTime)} ago` : ""),
     h("div", { class: "mono" }, fmt.shortHex(S.cfg.vault, 4)));
   $("futuresLink").hidden = !S.cfg.futures.length;
+  $("vaultsLink").hidden = !S.cfg.vaults;
   document.querySelectorAll(".side a").forEach((a) => a.classList.toggle("active", a.dataset.route === S.route));
 }
 
@@ -658,7 +749,7 @@ function renderChrome() {
 const views = {};
 
 function stage() {
-  if (!S.wallet.connected) return 1;
+  if (!S.wallet.connected && !own.on()) return 1;
   if (!S.box) return 2;
   if (!S.account?.found) return 3;
   if (!S.account.inTree) return 3.5;
@@ -673,33 +764,47 @@ views.start = () => {
   const step = (n, title, text, action) => h("div", { class: `step ${st(n)}` },
     h("div", { class: "n" }, s > n ? "✓" : String(n)), h("div", {}, h("h3", {}, title), h("p", {}, text)), action || h("span"));
   return h("div", {},
-    h("h1", {}, "Zycord software demo"),
-    h("p", { class: "lead" }, "Try the software of a trading page with made-up tokens. This is not an exchange: nobody runs a market here, the other traders are simulated, and nothing you do leaves your browser."),
+    hero(h("h1", {}, "Zycord software demo"),
+    h("p", { class: "lead" }, "Try the software of a trading page with made-up tokens. This is not an exchange: nobody runs a market here, the other traders are simulated, and nothing you do leaves your browser. The Zycord project did not make this demo.")),
     referrals.reminder(),
     h("div", { class: "steps" },
-      step(1, "Connect your wallet", live() ? "Your Zycord wallet (zcd ui) owns your account. Withdrawals and exits are paid to it, and only it can ask for an exit." : "In this demo, the page plays your wallet. It starts with 1,000 test ZCD and 25,000 test tUSD.",
-        live() && !S.wallet.connected ? h("button", { class: "btn", type: "button", onclick: connectWallet }, "Connect wallet") : null),
-      step(2, "Create your trading key", "A key made in this browser that signs your orders. Protected by a passcode, never sent anywhere.",
+      step(1, "Connect your wallet", own.on() ? "This page is your wallet. It opens with your passkey, and it owns your account: withdrawals and exits are paid to it." : live() ? "Your Zycord wallet (zcd ui) owns your account. Withdrawals and exits are paid to it, and only it can ask for an exit." : "In this demo, the page plays your wallet. It starts with 1,000 test ZCD and 25,000 test tUSD.",
+        own.on() ? null : h("div", { class: "row-btns" }, live() && !S.wallet.connected ? h("button", { class: "btn", type: "button", onclick: connectWallet }, "Connect wallet") : null,
+          false ? h("button", { class: "btn btn-ghost", type: "button", id: "passkeyStart", onclick: own.start }, live() ? "No wallet? Use a passkey" : "Or sign in with a passkey") : null)),
+      step(2, "Create your trading key", own.on() ? "A key that signs your orders. It belongs to your wallet and opens with the same passkey." : "A key made in this browser that signs your orders. Protected by a passcode, never sent anywhere.",
         !S.box ? h("div", { class: "row-btns" }, h("button", { class: "btn", type: "button", onclick: createKey }, "Create key"), " ",
           h("button", { class: "btn btn-link", type: "button", onclick: restoreKey }, "Restore a backup")) : null),
       step(3, "Register it in the demo", s === 3.5 ? "Registered. Waiting for the next batch to open your account (usually a few seconds on the sandbox)." : "Your wallet tells the simulated exchange that this trading key belongs to it. This opens your account.",
         s === 3 && S.account?.error ? h("span", { class: "pill blue" }, "Checking your account…") : s === 3 && S.box ? h("button", { class: "btn", type: "button", onclick: register }, "Register") : s === 3.5 ? h("span", { class: "pill blue" }, "Waiting for batch") : null),
       step(4, "Deposit", "Move ZCD or tUSD from your wallet into your account. Deposits count once the next batch includes them.",
         s === 4 ? h("a", { class: "btn", href: "#/funds" }, "Deposit") : null),
-      step(5, "Start trading", "Buy and sell ZCD. Your orders are signed in this browser and matched by the operator.",
-        s >= 5 ? h("a", { class: "btn", href: "#/trade" }, "Trade") : null)),
+      step(5, "Start trading", "Buy and sell ZCD, or simply convert one coin into the other. Your orders are signed in this browser and matched by the operator.",
+        s >= 5 ? h("div", { class: "row-btns" }, h("a", { class: "btn", href: "#/trade" }, "Trade"), h("a", { class: "btn btn-ghost", href: "#/convert" }, "Convert")) : null)),
     h("div", { class: "grid g3 mt" },
       infoCard("What it shows", "How the software is designed to work on a blockchain: balances there would only change with a valid proof. This demo simulates the chain and makes no proofs."),
       infoCard("Only you are here", "Every open page is its own simulation. No customers, no accounts on a server, no trades between people."),
       infoCard("Nothing to lose", "The tokens are made up and have no value. No blockchain, no real wallet and no real money are involved.")));
 };
 
+// hero is the picture at the top of the first page. The page is drawn anew every few seconds, so its waves are told
+// how long they have been moving.
+function hero(...kids) {
+  const el = h("section", { class: "hero" }, kids);
+  el.style.setProperty("--since", `-${(performance.now() / 1000).toFixed(2)}s`);
+  return el;
+}
+
 function infoCard(t, p) { return h("div", { class: "card" }, h("h3", {}, t), h("p", { class: "muted small" }, p)); }
 
 async function register() {
   try {
+    if (S.account?.taken) {
+      await own.again();
+      toast("Somebody else had registered your trading key, so you have a new one. Register it now.");
+      return;
+    }
     await unlockKey();
-    const ok = await ask("Register your trading key?", [
+    const ok = own.on() || await ask("Register your trading key?", [ // the page's own wallet shows its own question
       h("p", {}, "Your wallet will ask the exchange to open an account for this trading key. Your wallet becomes the account's owner: every withdrawal and exit is paid to it, and that cannot be changed."),
       h("dl", { class: "kv" }, h("dt", {}, "Trading key"), h("dd", { class: "mono" }, fmt.shortHex(S.box.x, 8)))], { confirm: "Register" });
     if (!ok) return;
@@ -760,6 +865,7 @@ function mine(market) {
     { price: o.price, text: `${o.side === 1 ? "Buy" : "Sell"} ${u.amt(o.qty)} ${u.sym}`, cls: o.side === 1 ? "buy" : "sell" }));
   return { trades, lines: [...futures.lines(market), ...orders] };
 }
+const spotDepth = depthChart({ h, tusd });
 const spotSteps = grouper(h, () => redraw("book", spotBook));
 function spotBook() {
   const book = S.book || { bids: [], asks: [] };
@@ -784,17 +890,29 @@ function spotBook() {
     h("p", { class: "hint" }, "Tap a price to use it. The book shows amounts only, never who placed them."));
 }
 
+const spotPanels = arranger({ h, prefs, draw: () => draw(), page: "spot", extra: "depth",
+  start: { rows: [[{ p: ["chart"] }, { p: ["trades"] }], [{ p: ["book"] }, { p: ["ticket"] }, { p: ["balances", "depth"] }], [{ p: ["orders"] }]], off: ["depth"] },
+  all: {
+    chart: { name: "Price chart", w: 3, min: 380, wide: true, hides: true, el: () => spotChart.view(0, SPOT).chart },
+    trades: { name: "Latest trades", w: 1, min: 300, hides: true, el: () => spotChart.view(0, SPOT).trades },
+    book: { name: "Order book", w: 1, min: 260, hides: true, el: spotBook },
+    ticket: { name: "Order form", w: 1.15, min: 300, el: orderForm },
+    balances: { name: "Your balances", w: 1, min: 280, hides: true, el: () => h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your balances"), h("a", { href: "#/funds", class: "small" }, "Deposit")), balanceCards(),
+      S.account?.lock?.own ? h("div", { class: "note warn mt" }, "Your account is locked: spot trading is off. Withdrawals and exits still work.") : null) },
+    depth: { name: "Depth chart", w: 1, min: 280, hides: true, el: () => spotDepth.view(0, SPOT) },
+    orders: { name: "Your orders", w: 3, min: 380, wide: true, el: () => [programs(), myOrders()] },
+  } });
+
 views.trade = () => h("div", {},
     h("h1", {}, "Trade ZCD"),
     h("p", { class: "lead" }, "Spot trading of ZCD against tUSD. Orders settle in the next proven batch."),
     needAccount(),
-    info.bar(0),
-    spotChart.view(0, SPOT),
-    h("div", { class: "trade-grid mt" }, spotBook(), orderForm(), h("div", { class: "stack" },
-      h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your balances"), h("a", { href: "#/funds", class: "small" }, "Deposit")), balanceCards(),
-        S.account?.lock?.own ? h("div", { class: "note warn mt" }, "Your account is locked: spot trading is off. Withdrawals and exits still work.") : null))),
-    programs(),
-    h("div", { class: "mt" }, myOrders()));
+    info.bar(0, spotPanels.tools()),
+    spotPanels.view());
+
+// clock is the time the end of an order is counted from. The exchange goes by its batches, and a test network's may
+// be ahead of this device.
+const clock = () => Math.max(Date.now() / 1000, S.status?.batchTime || 0);
 
 // signOrders signs orders: for each what the operator gets (body) and what this browser keeps of it (kept). `by` is the
 // advanced order it belongs to (runner.js).
@@ -807,13 +925,13 @@ async function signOrders(list) {
   for (const [i, x] of list.entries()) out.push(await signOrder(key, acct, x, list.length > 1 ? ids[i] : id, epoch));
   return out;
 }
-async function signOrder(key, acct, { side, limit, qty, rest, market, fut, trig, below, reduce, only, by }, id, epoch) {
+async function signOrder(key, acct, { side, limit, qty, rest, market, fut, trig, below, reduce, only, by, until }, id, epoch) {
   const maxFee = Number(fut ? S.cfg.fees.tiers[0].perpTaker : S.cfg.maxFee);
-  const o = { acct, market: fut || 0, side, limit: Number(limit), qty: Number(qty), maxFee, expiry: 0, rest, id, ...(trig ? { trig: Number(trig), below: !!below } : {}), ...(reduce ? { reduce: true } : {}) };
+  const o = { acct, market: fut || 0, side, limit: Number(limit), qty: Number(qty), maxFee, expiry: until || 0, rest, id, ...(trig ? { trig: Number(trig), below: !!below } : {}), ...(reduce ? { reduce: true } : {}) };
   // The epoch is signed too: after another operator took over, the orders from before are worth nothing.
   const { sig } = await signer.signOrder(key, S.cfg.chainId, S.cfg.vault, { ...o, epoch });
   return { body: { ...o, sig, ...(only ? { post: true } : {}) },
-    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...(fut ? { fut } : {}), ...(trig ? { trig: o.trig, below: o.below } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}) } };
+    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...(fut ? { fut } : {}), ...(trig ? { trig: o.trig, below: o.below } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}), ...(until ? { until } : {}) } };
 }
 // keepReceipts puts sent orders into this browser's list. refreshElsewhere may have listed them in the meantime.
 // They belong to the account that signed them, also if another one is open by now.
@@ -838,7 +956,7 @@ async function placeMany(list) {
 
 // placeOrder signs an order, sends it, and keeps its receipt in this browser.
 async function placeOrder(x) {
-  const { side, qty, fut, trig } = x, [signed] = await signOrders([x]), o = signed.body;
+  const { side, qty, fut, trig, until } = x, [signed] = await signOrders([x]), o = signed.body;
   const rc = await sendOrder(signed);
   if (!rc.ok) throw new Error(`Order refused: ${words(rc.reason, o)}.`);
   const filled = (rc.fills || []).reduce((s, f) => s + f.qty, 0);
@@ -846,7 +964,7 @@ async function placeOrder(x) {
   const u = unit({ fut });
   const own = !rc.rested && filled < o.qty && ownInTheWay(loadOrders().filter((x) => x.seq !== rc.seq), { side, limit: o.limit, fut });
   const why = own ? ` Your own order to ${own.side === 1 ? "buy" : "sell"} at ${u.price(own.price)} tUSD is next in the book, and nobody trades with themselves: cancel or change it first.` : "";
-  if (!filled) return rc.rested ? (trig ? "Your order waits for its price." : "Your order is in the book.") : `${own ? "Nothing traded" : "Nothing matched"}, so the order was dropped.${why}`;
+  if (!filled) return rc.rested ? (until ? `Your order waits until ${fmt.when(until)}.` : trig ? "Your order waits for its price." : "Your order is in the book.") : `${own ? "Nothing traded" : "Nothing matched"}, so the order was dropped.${why}`;
   if (rc.rested) return `${did} ${u.amt(filled)} ${u.sym}, the rest is in the book.`;
   return filled < o.qty ? `${did} ${u.amt(filled)} of ${u.amt(o.qty)} ${u.sym}. The rest was dropped.${why}` : `${did} ${u.amt(filled)} ${u.sym}.`;
 }
@@ -894,6 +1012,8 @@ function orderForm() {
   const buy = S.side === 1, market = S.orderType === "market";
   const ready = S.account?.found && S.account.inTree && !S.account.lock?.own;
   let price, qty, rest, only, err;
+  const end = endField(h, S.end, { now: clock });
+  const waits = () => { end.el.hidden = !rest.checked; }; // an order that never waits needs no end
   let shown = null; // the market order the trader sees described
   const fee = Number(S.cfg.maxFee);
   const summary = h("dl", { class: "kv sum" });
@@ -927,8 +1047,12 @@ function orderForm() {
     return mostLots(top, (q) => q === 0n || pays(q));
   };
   let top = 0n; // the most, as last shown
+  const measure = () => {
+    const raw = market ? 0n : fmt.priceToRaw(price.value, A());
+    top = market || raw || !buy ? most(raw || (market ? 0n : 1n)) : 0n;
+  };
   const bar = sizeBar(h, "Size", (pct) => {
-    if (ready && !market && !price.value) { price.value = bestPrice().replace(/,/g, ""); update(); }
+    if (ready && !market && !price.value) { price.value = bestPrice().replace(/,/g, ""); measure(); } // not update: it would put the slider back to 0
     qty.value = top ? lots(share(top, pct)).replace(/,/g, "") : "";
     update();
   });
@@ -937,8 +1061,7 @@ function orderForm() {
     err.textContent = "";
     summary.replaceChildren();
     if (ready) {
-      const raw = market ? 0n : fmt.priceToRaw(price.value, A());
-      top = market || raw || !buy ? most(raw || (market ? 0n : 1n)) : 0n;
+      measure();
       bar.at(top, q || 0n);
     }
     if (qty.value && q === null) err.textContent = badAmount();
@@ -969,7 +1092,9 @@ function orderForm() {
         }
         limit = before.limit; // what the trader agreed to
       }
-      toast(await placeOrder({ side: S.side, limit, qty: q, rest: !market && (rest.checked || only.checked), market, only: !market && only.checked }), "ok");
+      const stays = !market && (rest.checked || only.checked), { until, bad } = stays ? end.read() : { until: 0 };
+      if (bad) { err.textContent = bad; return; }
+      toast(await placeOrder({ side: S.side, limit, qty: q, rest: stays, market, only: !market && only.checked, until }), "ok");
       qty.value = "";
       refreshBook().then(() => draw());
     } catch (e) { toast(e.message, "bad"); }
@@ -996,10 +1121,11 @@ function orderForm() {
       h("div", { class: "input" }, qty = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "qty", oninput: () => update() }), h("span", { class: "unit" }, "ZCD"), stepper(h, qty, "Amount", "ZCD", zcdSteps))),
     bar.el,
     market ? h("p", { class: "hint" }, "Trades right away at the best prices in the book, up to 1% from the best one. What cannot trade within that is dropped.") : [
-      h("label", { class: "check" }, rest = h("input", { type: "checkbox", checked: true, "data-keep": "rest", onchange: () => { if (!rest.checked) only.checked = false; } }),
+      h("label", { class: "check" }, rest = h("input", { type: "checkbox", checked: true, "data-keep": "rest", onchange: () => { if (!rest.checked) only.checked = false; waits(); }, oninput: () => waits() }),
         h("span", {}, "Keep what does not match right away in the book", h("br"), h("span", { class: "muted small" }, "Untick to fill now or not at all."))),
-      h("label", { class: "check" }, only = h("input", { type: "checkbox", "data-keep": "only", onchange: () => { if (only.checked) rest.checked = true; } }),
-        h("span", {}, "Only wait in the book, never trade right away", h("br"), h("span", { class: "muted small" }, "It is refused if it would match now. An order that waits pays the lower maker fee.")))],
+      h("label", { class: "check" }, only = h("input", { type: "checkbox", "data-keep": "only", onchange: () => { if (only.checked) rest.checked = true; waits(); } }),
+        h("span", {}, "Only wait in the book, never trade right away", h("br"), h("span", { class: "muted small" }, "It is refused if it would match now. An order that waits pays the lower maker fee."))),
+      end.el],
     err = h("div", { class: "err" }),
     summary,
     h("button", { class: `btn btn-lg ${buy ? "btn-buy" : "btn-sell"} mt`, type: "button", disabled: ready ? null : true, onclick: submit }, buy ? "Buy ZCD" : "Sell ZCD"),
@@ -1013,11 +1139,15 @@ function orderForm() {
 function editOrder(o) {
   const before = left(o), u = unit(o);
   const plain = (t) => t.replace(/,/g, "");
+  const end = endField(h, choiceOf(o.until), { now: clock });
   let price, qty, err;
   const save = async () => {
     const raw = u.parsePrice(price.value), q = u.parseAmt(qty.value);
     if (!raw || !q) { err.textContent = !raw ? u.badPrice() : u.badAmount(); return; }
-    if (Number(raw) === o.price && Number(q) === before) { m.close(); return; }
+    const { until, bad } = end.read();
+    if (bad) { err.textContent = bad; return; }
+    const same = localText(until) === localText(o.until || 0); // the field has no seconds
+    if (Number(raw) === o.price && Number(q) === before && same) { m.close(); return; }
     // Asked before the old order is cancelled: the operator would refuse the new one.
     if (!o.fut && !payable({ side: o.side, lots: q, price: raw }, o)) { err.textContent = tooMuch({ side: o.side, lots: q, price: raw }, others(o)); return; }
     m.close();
@@ -1029,7 +1159,7 @@ function editOrder(o) {
       const [st] = await api(`api/op/v1/orders?seq=${o.seq}`);
       if (!st) throw new Error("the operator did not say how much of it had traded.");
       const n = replacement(Number(q), before, o.qty - st.filled);
-      if (n) toast(`Order changed. ${await placeOrder({ side: o.side, limit: raw, qty: n, rest: true, fut: o.fut, reduce: o.reduce })}`, "ok");
+      if (n) toast(`Order changed. ${await placeOrder({ side: o.side, limit: raw, qty: n, rest: true, fut: o.fut, reduce: o.reduce, until: same ? o.until : until })}`, "ok");
       else toast("The order traded before it could be changed, so there is no new order.", "ok");
       await futures.keepStops(o, stops, before, n);
     } catch (e) {
@@ -1042,6 +1172,7 @@ function editOrder(o) {
       h("div", { class: "input" }, price = h("input", { inputmode: "decimal", value: plain(u.price(o.price)) }), h("span", { class: "unit" }, "tUSD"), stepper(h, price, "Price", "tUSD", u.priceSteps))),
     h("label", { class: "field" }, h("span", {}, before < o.qty ? "Amount still to trade" : "Amount"),
       h("div", { class: "input" }, qty = h("input", { inputmode: "decimal", value: plain(u.amt(before)) }), h("span", { class: "unit" }, u.sym), stepper(h, qty, "Amount", u.sym, u.amtSteps))),
+    end.el,
     h("p", { class: "hint" }, "This cancels the order and places a new one, which goes behind the others at its price. What has traded already stays traded."),
     err = h("div", { class: "err" }),
     h("div", { class: "actions" },
@@ -1104,13 +1235,13 @@ function myOrders(fut = false) {
             o.trig ? h("div", { class: "muted small" }, !o.reduce ? "Stop order" : kindOf(o) === LOSS ? (o.by ? "Trailing stop" : "Stop-loss") : "Take-profit") : o.by ? h("div", { class: "muted small" }, "Chase") : o.reduce && !o.market ? h("div", { class: "muted small" }, "Reduce only") : null),
           h("td", { class: "num" }, o.market ? h("div", {}, "Market") : o.trig ? h("div", {}, `${o.below ? "at or below" : "at or above"} ${u.price(o.trig)}`) : null,
             h("div", { class: o.market || o.trig ? "muted small" : "" }, `${o.market || o.trig ? "worst " : ""}${u.price(o.price)}`)), h("td", { class: "num" }, fut ? `${u.amt(o.qty)} ${u.sym}` : u.amt(o.qty)),
-          h("td", { class: "small" }, result, batch ? h("div", { class: "muted" }, `batch #${batch}`) : null),
+          h("td", { class: "small" }, result, batch ? h("div", { class: "muted" }, `batch #${batch}`) : null, open && o.until ? h("div", { class: "muted" }, `until ${fmt.when(o.until)}`) : null),
           h("td", {}, open ? [o.trig || o.by ? null : h("button", { class: "btn-link small", type: "button", onclick: () => editOrder(o) }, "Edit"), " ",
             h("button", { class: "btn-link small", type: "button", onclick: () => cancel(o) }, "Cancel")] : null)),
           note ? h("tr", {}, h("td", { colspan: 5 }, h("div", { class: "note warn" }, note))) : null];
       }))) : h("div", { class: "empty" }, "Orders you place show here."),
     S.account?.found && !S.key ? h("p", { class: "hint" }, "Orders you placed from another device show here once your trading key is unlocked. ",
-      h("button", { class: "btn-link", type: "button", onclick: () => unlockKey().catch(() => {}) }, "Unlock")) : null,
+      h("button", { class: "btn-link", type: "button", onclick: () => unlockKey().catch(notOpened) }, "Unlock")) : null,
     h("p", { class: "hint" }, "A trade is final once its batch is proven and settled on chain."));
 }
 
@@ -1139,22 +1270,26 @@ const run = runner({ store: localStorage, locks: navigator.locks, words,
     pos: (market) => { const list = futures.positionsNow(); return list ? list.find((p) => p.market === market)?.pos || 0 : null; },
     least: smallest,
   } });
-const advanced = advancedOrders({ h, toast, run, unitOf: (fut) => unit({ fut }), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw() });
+const advanced = advancedOrders({ h, toast, run, clock, unitOf: (fut) => unit({ fut }), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw() });
 const programs = () => advanced.card(!!S.key);
+
+const convert = convertPage({ h, S, coins, tusd, needAccount, rows: () => wallet.rows(), book: () => S.book, refreshBook, least: () => least ?? 0, ask, toast, place: placeOrder, draw: () => draw() });
+views.convert = () => { smallest(); return convert(); };
 addEventListener("beforeunload", (e) => { if (run.running().length && S.key) e.preventDefault(); }); // the browser asks before it closes the page
 
 // ---------------------------------------------------------------- futures
 
-const futures = futuresPage({ h, advanced, programs, placeMany, S, tusd, api, post, toast, ask, draw: () => draw(), needAccount, placeOrder, myOrders, modal, cancelOrder, redraw, alerts, prefs, mine, bar: (m) => info.bar(m), loadOrders: () => (S.account?.found ? loadOrders() : []) });
+const futures = futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, api, post, toast, ask, draw: () => draw(), needAccount, placeOrder, myOrders, modal, cancelOrder, redraw, alerts, phone, prefs, mine, bar: (...x) => info.bar(...x), loadOrders: () => (S.account?.found ? loadOrders() : []) });
 views.futures = futures.view;
 
-const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts, unitOf: (m) => unit({ fut: m }),
+const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts, phone, unitOf: (m) => unit({ fut: m }),
   pick: (m) => { if (m) futures.choose(m); location.hash = m ? "#/futures" : "#/trade"; } });
 
 // ---------------------------------------------------------------- funds
 
-const wallet = walletPage({ h, S, coins, tusd, needAccount, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts });
+const wallet = walletPage({ h, S, coins, tusd, needAccount, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts, ownCard: () => own.card() });
 views.wallet = wallet.view;
+views.phone = phone.view;
 
 // sendWithdrawal signs a withdrawal of `v` units of one coin, sends it and keeps it.
 async function sendWithdrawal(asset, v) {
@@ -1209,8 +1344,8 @@ views.funds = () => {
   return h("div", {},
     h("h1", {}, "Deposit & withdraw"),
     h("p", { class: "lead" }, "Move test ZCD and tUSD between your wallet and your exchange account."),
-    blocked,
-    h("div", { class: "grid g2 mt" },
+    blocked, vaults.notice(),
+    a?.round !== undefined ? null : h("div", { class: "grid g2 mt" },
       h("div", { class: "card" }, h("h2", {}, "Deposit"),
         h("label", { class: "field" }, h("span", {}, "Coin"),
           wallet.coinSelect("Coin to deposit", S.depositAsset, (i) => (mine ? `${units(i, mine[i])} in your wallet` : ""), (i) => { S.depositAsset = i; amt.value = ""; draw(true); })),
@@ -1232,6 +1367,7 @@ views.funds = () => {
         werr = h("div", { class: "err" }),
         h("button", { class: "btn btn-lg btn-ghost", type: "button", disabled: a?.found && !blocked ? null : true, onclick: withdraw }, "Withdraw"),
         h("p", { class: "muted small" }, "Paid to your own wallet with the next batch. Signed with your trading key. The exchange pays out a limited amount in a day, as a protection against theft. A large withdrawal that goes over it is paid on the second day after."))),
+    bridge.card(),
     h("div", { class: "card mt" }, h("div", { class: "card-head" }, h("h2", {}, "Your account"), h("a", { href: "#/wallet" }, "Open your wallet")), balanceCards(),
       a?.found ? h("p", { class: "hint" }, `Balances as of batch #${a.balanceAt}. Amounts arriving are deposits the next batch will credit.`) : null,
       (a?.late || []).map((l) => h("div", { class: "note warn" }, h("div", {}, h("b", {}, `${[l.base ? `${zcd(l.base)} ZCD` : "", l.quote ? `${tusd(l.quote)} tUSD` : ""].filter(Boolean).join(" and ")} is on its way to your wallet. `),
@@ -1252,7 +1388,7 @@ views.safety = () => {
         h("p", { class: "muted small" }, "Unlocking takes 7 days from when you ask. Your wallet sends this request.")] :
         [h("p", {}, "Your account unlocks 7 days after this request. You can keep withdrawing meanwhile.")], { confirm: lock ? "Lock account" : "Ask to unlock", danger: lock });
       if (!ok) return;
-      await act(action, { index: a.index }, lock ? "Lock your account" : "Ask to unlock", "");
+      await (a.round !== undefined ? vaults.lockIt() : act(action, { index: a.index }, lock ? "Lock your account" : "Ask to unlock", ""));
       toast(lock ? "Lock requested. It applies with the next batch." : "Unlock requested.", "ok");
       await refreshAccount();
       draw();
@@ -1277,35 +1413,38 @@ views.safety = () => {
     h("h1", {}, "Account safety"),
     h("p", { class: "lead" }, "Your trading key, locking your account, and asking for your exit.",
       accounts.several() ? [" This page is for ", h("b", {}, accounts.label()), ". ", h("a", { href: "#/accounts" }, "Change the account")] : null),
+    vaults.notice(),
     h("div", { class: "grid g2" },
       h("div", { class: "card" }, h("h2", {}, "Trading key"),
         S.box ? h("div", {},
           h("dl", { class: "kv" },
             h("dt", {}, "Status"), h("dd", {}, S.key ? "Unlocked in this tab" : "Locked"),
-            h("dt", {}, "Second factor"), h("dd", {}, sf.isProtected(S.box) ? h("span", { class: "pill ok" }, "On: passkey") : h("span", { class: "pill grey" }, "Off")),
+            h("dt", {}, "Second factor"), h("dd", {}, own.owns(S.box) ? h("span", { class: "pill ok" }, "Opens with your passkey") : sf.isProtected(S.box) ? h("span", { class: "pill ok" }, sf.method(S.box) === "passkey" ? "On: passkey" : "On: authenticator app") : h("span", { class: "pill grey" }, "Off")),
             h("dt", {}, "Account"), h("dd", {}, a?.found ? `#${a.index}` : "not registered"),
             h("dt", {}, "Public key"), h("dd", { class: "mono" }, fmt.shortHex(S.box.x, 6)),
             h("dt", {}, "Created"), h("dd", {}, new Date(S.box.created).toLocaleDateString())),
-          h("div", { class: "mt" },
-            h("button", { class: "btn btn-ghost", type: "button", onclick: () => downloadBackup() }, "Download backup"), " ",
-            sf.isProtected(S.box) ? h("button", { class: "btn btn-ghost", type: "button", onclick: removePasskey }, "Turn off second factor") :
-              h("button", { class: "btn", type: "button", onclick: addPasskey }, "Add a passkey (2FA)"), " ",
+          h("div", { class: "mt key-btns" },
+            own.owns(S.box) ? null : h("button", { class: "btn btn-ghost", type: "button", onclick: () => downloadBackup() }, "Download backup"),
+            own.owns(S.box) ? null : sf.isProtected(S.box) ? h("button", { class: "btn btn-ghost", type: "button", onclick: removeSecond }, "Turn off second factor") :
+              [S.cfg.authenticator ? h("button", { class: "btn", type: "button", onclick: addAuthenticator }, "Add an authenticator app (2FA)") : null,
+                h("button", { class: S.cfg.authenticator ? "btn btn-ghost" : "btn", type: "button", onclick: addPasskey }, "Add a passkey (2FA)")],
             S.key ? h("button", { class: "btn btn-ghost", type: "button", onclick: lockKeys }, "Lock key now") :
-              h("button", { class: "btn btn-ghost", type: "button", onclick: () => unlockKey().then(draw, () => {}) }, "Unlock")),
-          h("p", { class: "hint" }, sf.isProtected(S.box) ?
+              h("button", { class: "btn btn-ghost", type: "button", onclick: () => unlockKey().then(draw, notOpened) }, "Unlock")),
+          h("p", { class: "hint" }, own.owns(S.box) ? "The key belongs to your wallet: the passkey or the 24 words bring it back. It is asked for when the key is unlocked, not for every order, so lock the key when you leave." : sf.method(S.box) === "authenticator" ?
+            "The key and its backups open with your passcode and a code from your authenticator app, or the recovery code. It is asked for when the key is unlocked, not for every order, so lock the key when you leave. If you lose them, your funds can still leave through your wallet's exit request." : sf.isProtected(S.box) ?
             "The key and its backups open with your passcode and your passkey or recovery code. It is asked for when the key is unlocked, not for every order, so lock the key when you leave. If you lose them, your funds can still leave through your wallet's exit request." :
-            "The backup is encrypted with your passcode. A passkey adds a second lock: this computer's screen lock, your phone or a security key. Without the backup and the passcode, the key cannot be recovered; your funds can still leave through your wallet's exit request.")) :
+            "The backup is encrypted with your passcode. The second factor (2FA) adds another lock: a code from an authenticator app, or a passkey. Without the backup and the passcode, the key cannot be recovered; your funds can still leave through your wallet's exit request.")) :
           h("div", {}, h("p", { class: "muted" }, "No trading key in this browser yet."), h("button", { class: "btn", type: "button", onclick: createKey }, "Create key"), " ",
             h("button", { class: "btn btn-link", type: "button", onclick: restoreKey }, "Restore a backup"))),
       h("div", { class: "card" }, h("h2", {}, "Lock your account"),
         h("p", { class: "muted small" }, "If your trading key may have been stolen, lock your account. Trading stops; withdrawals and exits to your own wallet still work. Unlocking takes 7 days."),
         h("dl", { class: "kv" }, h("dt", {}, "Now"), h("dd", {}, lockState)),
-        h("div", { class: "mt" }, a?.lock?.own ?
+        h("div", { class: "mt" }, a?.lock?.own && a.round !== undefined ? h("p", { class: "hint" }, "The account of a round stays locked. It can still close its positions.") : a?.lock?.own ?
           h("button", { class: "btn btn-ghost", type: "button", disabled: a?.found && a.inTree ? null : true, onclick: () => lockOp("unlock") }, "Ask to unlock") :
           h("button", { class: "btn btn-warn", type: "button", disabled: a?.found && a.inTree ? null : true, onclick: () => lockOp("lock") }, "Lock account")),
         h("p", { class: "hint" }, "The exchange also watches for you: it takes no order far worse than the market price, and stops an account that loses a large part of its value in one day at bad prices until your wallet confirms."),
         S.status?.locks && !S.status.locks.on ? h("p", { class: "hint" }, "The council has switched new self-locks off; unlocks still work.") : null)),
-    h("div", { class: "card mt" }, h("h2", {}, "Request your exit"),
+    a?.round !== undefined ? null : h("div", { class: "card mt" }, h("h2", {}, "Request your exit"),
       a?.exitAt ? h("div", { class: "note warn" }, h("div", {}, `You asked for your exit on ${fmt.when(a.exitAt)}. If no batch pays it by ${fmt.when(a.freezeAt)}, anyone may freeze the exchange and you can leave with the escape tool.`)) :
         h("p", { class: "muted" }, "Asks for your whole balance to be paid to your wallet. Use this if the operators will not process your withdrawals. If your wallet's request is not carried, the escape tool sends it on the open path that no operator can filter."),
       h("button", { class: "btn btn-warn", type: "button", disabled: a?.found && !a.exitAt ? null : true, onclick: exit }, "Request exit"), " ",
@@ -1314,9 +1453,31 @@ views.safety = () => {
 
 // ---------------------------------------------------------------- several accounts
 
-const accounts = subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, openKey, seal: ks.seal, generate: () => signer.generate(), validBox,
+// The keys of further accounts: from the page's own wallet, if that is the one in use.
+const seal = async (...a) => own.mark(await ks.seal(...a));
+const generate = async () => (own.on() ? own.generate() : signer.generate());
+const accounts = subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, openKey, seal, generate, validBox, owned: (box) => own.owns(box),
   secondFactor: () => sf.isProtected(S.box), backup: downloadBackup, switchTo: useAccount, restore: () => restoreKey(), rows: () => wallet.rows(), withdraw: sendWithdrawal, loadWithdrawals, saveWithdrawals });
 views.accounts = accounts.view;
+
+const vaults = sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, live, accounts, openKey, seal, generate, switchTo: useAccount, ownWallet: () => own.on() });
+views.vaults = vaults.view;
+
+const own = passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, coins, seal: ks.seal, keep: accounts,
+  signedIn: async (box, key) => { keepBox(box); S.key = key; await refreshAccount(); draw(); },
+  signedOut: (gone) => {
+    accounts.letGo(gone);
+    gone.forEach((x) => unlocked.delete(x));
+    if (gone.includes(S.box?.x)) {
+      ks.forget();
+      Object.assign(S, { box: null, key: null, account: null, pnl: null, moves: null });
+      futures.forget();
+    }
+    location.hash = "#/start";
+    draw();
+  } });
+
+const bridge = dollarBridge({ h, S, api, act, ask, waiting, toast, draw, coins, live, refreshAccount, ownWallet: () => own.on() });
 
 // ---------------------------------------------------------------- escape guide (draft)
 
@@ -1440,10 +1601,21 @@ views.status = () => {
 
 // ---------------------------------------------------------------- router
 
+// The page keeps the place it is scrolled to by itself: a browser that puts back an old place after a reload, while
+// the page is still filling, would leave the trader at its lower end.
+history.scrollRestoration = "manual";
+let scrolled = 0; // when the trader last scrolled
+for (const e of ["wheel", "touchmove", "scroll"]) addEventListener(e, () => { scrolled = Date.now(); }, { passive: true });
+document.addEventListener("click", (e) => { // the menu's entry of the page that is open goes to its top
+  const a = e.target.closest?.('a[href^="#/"]');
+  if (a && a.getAttribute("href") === location.hash) window.scrollTo(0, 0);
+});
+
 let lastRoute = "";
 function draw(soft = false) {
+  if (spotPanels.held() || futures.held()) return; // a panel in the reader's hand stays there: the next tick draws the page
   const view = $("view");
-  const r = (location.hash.replace(/^#\/?/, "") || "start").split("?")[0];
+  const r = (location.hash.replace(/^#\/?/, "") || "start").split(/[?/]/)[0];
   S.route = views[r] ? r : "start";
   if (soft && S.route === "escape") return; // the guide does not change
   const y = window.scrollY;
@@ -1458,9 +1630,9 @@ function draw(soft = false) {
   }
   if (menu) view.querySelector(`select[data-coin="${menu}"]`)?.focus({ preventScroll: true });
   if (S.route !== lastRoute) { window.scrollTo(0, 0); view.focus({ preventScroll: true }); lastRoute = S.route; }
-  else window.scrollTo(0, y);
+  else if (Math.abs(window.scrollY - y) >= 1) window.scrollTo(0, y); // only if it moved: scrollTo ends a scroll that is under way
   renderChrome();
-  feed.follow(S.route === "trade" ? 0 : S.route === "futures" ? futures.market() : null);
+  feed.follow(S.route === "trade" || S.route === "convert" ? 0 : S.route === "futures" ? futures.market() : null);
 }
 
 async function main() {
@@ -1480,15 +1652,18 @@ async function main() {
     const d = await signer.domain(S.cfg.chainId, S.cfg.vault);
     if (d !== S.cfg.domain) toast("Warning: the server's vault domain differs from the one this page computes.", "bad");
   }).catch((e) => toast(`The signer did not load: ${e.message}`, "bad"));
+  own.prepare();
   referrals.arrive(location.hash);
   window.addEventListener("hashchange", () => { referrals.arrive(location.hash); draw(); refreshMarket()?.then(() => draw(true)); });
   await Promise.all([refreshAccount(), refreshStatus(), refreshBook(), futures.refresh()]);
   await refreshVoided();
   await refreshWaiting();
   await Promise.all([info.refresh(), refreshPnl()]);
+  if (!location.hash && phone.atHome()) history.replaceState(null, "", "#/phone");
   draw();
+  phone.begin().then(() => draw(true));
   refreshMarket()?.then(() => draw(true));
-  $("settingsBtn").onclick = settingsDialog({ h, modal, toast, prefs, alerts, language });
+  $("settingsBtn").onclick = settingsDialog({ h, modal, toast, prefs, alerts, phone, language });
   // In the background a browser slows a page's own timers down to one a minute.
   const byItself = () => setInterval(tick, 3000);
   try {

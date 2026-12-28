@@ -2,6 +2,8 @@
 // the operator lists what the account has waiting to whoever signs with its trading key
 // (specs/operator-v0.8.md). This puts the two together.
 
+import { endOf } from "./enddate.js";
+
 const KEEP = 50;
 const PARTS = 10; // finished ones of advanced orders (runner.js): one of those sends up to 120
 const SKEW = 60; // seconds this page's clock may be off before it signs with the operator's
@@ -26,7 +28,7 @@ export function adopt(orders, listed) {
     if (known) continue;
     const o = { seq: w.seq, ok: true, rested: true, side: w.side, price: w.limit, qty: w.qty, batch: w.batch, elsewhere: true,
       book: { state: w.held ? "held" : "resting", filled: w.filled }, ...(w.market ? { fut: w.market } : {}),
-      ...(w.trig ? { trig: w.trig, below: !!w.below } : {}), ...(w.reduce ? { reduce: true } : {}) };
+      ...(w.trig ? { trig: w.trig, below: !!w.below } : {}), ...(w.reduce ? { reduce: true } : {}), ...(endOf(w.expiry) ? { until: endOf(w.expiry) } : {}) };
     orders.splice(i, 0, o);
     added.push(o);
   }

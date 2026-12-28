@@ -25,7 +25,7 @@ export function order(rows, by, down) {
 
 // marketInfo is built out of what app.js hands it: unitOf(market) says how a market's prices read (0 is the
 // coin), futures is futures.js, and pick(market) goes to one.
-export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pick, prefs, alerts }) {
+export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pick, prefs, alerts, phone }) {
   const I = { days: [], funding: [], at: 0, tab: "all", text: "", by: "volume", down: true, open: false };
   const showFunding = fundingDialog({ h, api, modal, toast });
   const list = () => S.cfg.futures || [];
@@ -48,6 +48,7 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
       const u = unitOf(a.market), text = `${name(a.market)} is ${a.above ? "at or above" : "at or below"} ${u.price(a.at)} tUSD.`;
       toast(`Price alert: ${text}`, "ok");
       alerts.tell("price", text);
+      phone.done(a);
     }
     if (I.open) fillList();
   }
@@ -110,11 +111,23 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
   // askAlert is the window for price alerts, of all markets.
   function askAlert(m) {
     const u = unitOf(m), plain = (t) => t.replace(/,/g, "");
-    let at, err, all;
+    let at, err, all, note, left = false;
+    const told = (a, on) => h("li", {}, `${name(a.market)} ${a.above ? "at or above" : "at or below"} ${unitOf(a.market).price(a.at)} tUSD `,
+      h("button", { class: "btn-link small", type: "button", onclick: () => remove(a, on) }, "Remove"));
     const fill = () => {
-      const mine = book().list();
-      all.replaceChildren(...(mine.length ? [h("h3", {}, "Waiting"), h("ul", { class: "small", id: "priceAlerts" }, mine.map((a) => h("li", {}, `${name(a.market)} ${a.above ? "at or above" : "at or below"} ${unitOf(a.market).price(a.at)} tUSD `,
-        h("button", { class: "btn-link small", type: "button", onclick: () => { book().drop(a); fill(); } }, "Remove"))))] : []));
+      const mine = book().list(), far = phone.others(mine), on = phone.reaches();
+      note.replaceChildren(on ? "Your devices get a message too, even while this page is closed." : "This page watches the price, so it has to stay open.", " An alert places no order. Sounds and messages in the background are under Settings.");
+      all.replaceChildren(...(mine.length + far.length ? [h("h3", {}, "Waiting"), h("ul", { class: "small", id: "priceAlerts" }, mine.map((a) => told(a, a.far)), far.map((a) => told(a, true)))] : []));
+    };
+    // The trading key may have to be unlocked for the devices, and its window takes this one's place.
+    const devices = async (f, sorry) => {
+      try { await f(); } catch (e) { toast(`${sorry} ${e.message}`, "bad"); }
+      if (note.isConnected) fill(); else if (!left) askAlert(m);
+    };
+    const remove = (a, on) => {
+      book().drop(a);
+      fill();
+      if (on) devices(() => phone.drop(a), "Your devices may still get this alert.");
     };
     const add = () => {
       err.textContent = "";
@@ -123,30 +136,34 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
       if (!raw) { err.textContent = "Enter a price."; return; }
       if (!p) { err.textContent = "The price now is not known. Try again in a moment."; return; }
       if (raw === BigInt(p)) { err.textContent = "The price is there already."; return; }
-      book().add({ market: m, at: String(raw), above: raw > BigInt(p) });
+      const a = { market: m, at: String(raw), above: raw > BigInt(p) };
+      book().add(a);
       at.value = "";
       fill();
+      if (phone.reaches()) devices(() => phone.far(a), "The alert is set in this page only.");
     };
     const box = modal(h("h2", {}, `Price alert for ${name(m)}`),
       h("p", { class: "muted small" }, price(m) ? `The price now is ${u.price(price(m))} tUSD.` : "The price now is not known."),
       h("label", { class: "field" }, h("span", {}, "Tell me when the price gets to"), h("div", { class: "input" }, at = h("input", { inputmode: "decimal", placeholder: "0", onkeydown: (e) => e.key === "Enter" && add() }), h("span", { class: "unit" }, "tUSD"),
         stepper(h, at, "Price", "tUSD", () => ({ ...u.priceSteps(), start: price(m) ? plain(u.price(price(m))) : "" })))),
       err = h("div", { class: "err" }), all = h("div", {}),
-      h("p", { class: "hint" }, "This page watches the price, so it has to stay open. An alert places no order. Sounds and messages in the background are under Settings."),
-      h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => box.close() }, "Done"), h("button", { class: "btn", type: "button", onclick: add }, "Set the alert")));
+      note = h("p", { class: "hint" }),
+      phone.offered() && !phone.reaches() ? h("p", {}, h("button", { class: "btn-link small", type: "button", onclick: () => phone.open() }, "Get alerts on your phone, or with the page closed")) : null,
+      h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => { left = true; box.close(); } }, "Done"), h("button", { class: "btn", type: "button", onclick: add }, "Set the alert")));
     fill();
+    phone.look().then(() => note.isConnected && fill());
   }
 
   // bar is the line above the chart.
-  function bar(m) {
+  function bar(m, ...tools) {
     const l = line(m), f = m ? fundOf(m) : null, r = rate(f), many = book().list().filter((a) => a.market === m).length;
     const fact = (label, ...v) => h("div", { class: "fact" }, h("span", { class: "muted small" }, label), h("b", {}, ...v));
     return h("div", { class: "market-bar mt", id: "marketBar" },
-      h("button", { type: "button", class: "btn btn-ghost market-pick", "aria-haspopup": "dialog", onclick: open }, name(m), h("span", { "aria-hidden": "true" }, "▾")),
+      h("button", { type: "button", class: "btn btn-ghost market-pick", "data-sym": m ? unitOf(m).sym : S.cfg.assets.base.symbol, "aria-haspopup": "dialog", onclick: open }, name(m), h("span", { "aria-hidden": "true" }, "▾")),
       m && l ? fact("Open interest", `${dollars(l.oi * l.mark)} tUSD`, h("span", { class: "muted small" }, ` ${short(unitOf(m).amt(l.oi))} ${unitOf(m).sym}`)) : null,
       m ? fact("Funding, 1 h", hourly(r), r === null ? "" : h("span", { class: "muted small" }, ` ${who(r)}, ${yearly(r)} a year`)) : null,
       m ? h("button", { class: "btn-link small", type: "button", onclick: () => showFunding(list().find((x) => x.id === m), fundOf(m)) }, "Funding history") : null,
-      h("button", { class: "btn-link small", type: "button", onclick: () => askAlert(m) }, many ? `Price alerts (${many})` : "Price alert"));
+      h("button", { class: "btn-link small", type: "button", onclick: () => askAlert(m) }, many ? `Price alerts (${many})` : "Price alert"), tools);
   }
 
   return { refresh, bar, open, price };

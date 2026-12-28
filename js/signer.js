@@ -69,3 +69,8 @@ export async function signCancelAll(key, chainId, vault, r) {
   const s = await loadSigner();
   return call(s.signCancelAll, key, chainId, vault, JSON.stringify(r));
 }
+
+export async function signAlerts(key, chainId, vault, r) {
+  const s = await loadSigner();
+  return call(s.signAlerts, key, chainId, vault, JSON.stringify(r));
+}

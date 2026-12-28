@@ -1,6 +1,7 @@
 // What became of orders that waited in the book: GET /v1/orders?seq=... (specs/operator-v0.5.md).
 // An order's first receipt says only what it traded on arrival; receipts.js adds what a rebuild
 // changed about that, and this adds what traded, or ended, while it waited.
+import { EXPIRED } from "./enddate.js";
 import { words } from "./reasons.js";
 import { describe as describeReceipt } from "./receipts.js";
 
@@ -40,10 +41,13 @@ export function applyStates(orders, states, asked, settled) {
     o.peak = Math.max(o.peak || 0, before, o.book.filled);
     if (o.book.batch && o.book.batch <= settled) o.final = true;
     if (o.book.filled !== before) news.push({ o, good: o.book.filled > before });
-    else if (o.book.state === "ended" && was !== "ended" && !o.cancelled && !EXPECTED.includes(o.book.reason)) news.push({ o, good: false });
+    else if (o.book.state === "ended" && was !== "ended" && !o.cancelled && !EXPECTED.includes(o.book.reason)) news.push({ o, good: false, ended: byDate(o) });
   }
   return news;
 }
+
+// byDate: the order ended because the date came that its owner had chosen, which is nothing to be alarmed about.
+const byDate = (o) => !!o.until && o.book?.state === "ended" && o.book.reason === EXPIRED;
 
 // describe is the order in words: result, note (if something needs explaining), whether it is
 // still open (can be cancelled), and the batch to show. `amt` shows a quantity, `sym` is the coin it counts.
@@ -60,6 +64,7 @@ export function describe(o, amt, sym = "ZCD") {
   else if (state === "held") result = now ? `${part}, the rest waits for its price` : "Waits for its price";
   else if (state === "resting") result = now ? `${part}, the rest is in the book` : "In the book";
   else if (state === "ended" && reason === WITH_ORDER) result = now ? part : "Cancelled with its order";
+  else if (byDate(o)) result = now ? `${part}, then its date came` : "Its date came, nothing traded";
   else if (state === "ended") {
     result = now ? part : "Removed, nothing traded";
     notes.push(`${now ? "The rest" : "It"} was removed from the book: ${words(reason, o)}.`);

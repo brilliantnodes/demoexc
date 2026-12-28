@@ -67,12 +67,13 @@ export function label(t, step) {
 }
 
 const NS = "http://www.w3.org/2000/svg";
-function s(tag, attrs, text) {
+export function svgNode(tag, attrs, text) {
   const n = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
   if (text !== undefined) n.textContent = text;
   return n;
 }
+const s = svgNode;
 
 // indicators are what can be added: each says how it is made from the closing prices, as lines over the prices
 // ({cls, v}) or in a panel of its own below.
@@ -111,7 +112,6 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
   const chart = h("div", { class: "card chart-card" }, h("div", { class: "card-head" }, day, steps), tools, read, extra, svg, tip, more);
   const list = h("div", { class: "book trades" });
   const trades = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Latest trades")), list);
-  const node = h("div", { class: "chart-grid mt" }, chart, trades);
 
   // ---- the tools above the drawing. Its nodes stay, so that an open menu does.
   const box = (label, checked, go) => h("label", { class: "tick" }, h("input", { type: "checkbox", checked: checked ? true : null, onchange: (e) => { e.target.blur(); go(e.target.checked); } }), h("span", {}, label));
@@ -426,7 +426,7 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
       C.trades = trades;
       draw();
     },
-    // view is the chart and the list for a market. u says how its amounts and prices read.
+    // view is the chart and the list for a market, two cards. u says how its amounts and prices read.
     view(market, u) {
       C.u = u;
       if (market !== C.market) {
@@ -437,7 +437,7 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
         refresh();
       }
       draw();
-      return node;
+      return { chart, trades };
     },
   };
 }
@@ -446,7 +446,7 @@ export function marketChart({ h, api, prefs, vault = () => "", mine = () => ({ t
 export const short = (text) => (parseFloat(text.replace(/,/g, "")) >= 100 ? text.replace(/\..*$/, "") : text);
 
 // icon is a small picture for a button.
-function icon(d) {
+export function icon(d) {
   const n = s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
   n.append(s("path", { d, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round" }));
   return n;

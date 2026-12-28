@@ -1,0 +1,43 @@
+/* The panels of a trading page (js/panels.js) and the depth chart (js/depth.js). */
+.panels { display: grid; gap: 18px; }
+.panel-row { display: flex; flex-wrap: wrap; gap: 18px; }
+.panel-col { position: relative; display: flex; flex-direction: column; gap: 18px; flex-basis: 0; min-width: min(100%, var(--least)); }
+.panel { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); scroll-margin: 90px 0 20px; } /* clear of the header */
+.panel > .card.mt { margin-top: 0; }
+.panel[data-panel="trades"] { flex: 1; } /* as tall as its neighbours */
+main:has(.panels.own) { max-width: 1900px; } /* a page the reader arranged uses a wide screen */
+@media (max-width: 1100px) { .panel-col.wide { min-width: 100%; } }
+@media (max-width: 520px) { .panel { scroll-margin-top: 170px; } }
+
+.page-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+
+/* While the page is being arranged. */
+#arrange { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 24px; }
+#arrange > :first-child { flex: 1 1 340px; }
+#arrange h2 { margin: 0 0 4px; }
+#arrange p { margin: 0; }
+.arrange-show { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.arrange-show .tick { margin: 0; }
+.arranging .panel { gap: 0; align-content: start; border-radius: var(--radius); outline: 2px dashed var(--edge); outline-offset: 3px; cursor: grab; }
+.arranging .panel:hover { outline-color: var(--accent); }
+.arranging .panel.held { opacity: .45; cursor: grabbing; }
+.panel-bar { display: flex; align-items: center; gap: 4px; padding: 8px 6px 8px 10px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--accent-2); font-size: 14px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.panel-bar b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-bar .tool { min-width: 28px; height: 30px; padding: 0 4px; }
+.panel-grip { flex: none; width: 10px; height: 16px; margin-right: 4px; background: radial-gradient(circle, var(--ink-3) 1.4px, transparent 1.6px) 0 0 / 5px 5.4px; }
+.panel-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; max-height: 132px; overflow: hidden; opacity: .6; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.panel-edge { position: absolute; top: 0; bottom: 0; left: -18px; width: 18px; cursor: col-resize; touch-action: none; }
+.panel-edge::after { content: ""; position: absolute; top: calc(50% - 22px); left: 7px; width: 4px; height: 44px; border-radius: 99px; background: var(--edge); }
+.panel-edge:hover::after, .panel-edge:focus-visible::after { background: var(--accent); }
+.panel-edge:focus-visible { outline: 2px solid var(--accent); }
+.panel-mark { position: fixed; z-index: 6; border-radius: 99px; background: var(--accent); pointer-events: none; }
+.panel-ghost { position: fixed; z-index: 7; top: 0; left: 0; padding: 8px 14px; border-radius: 10px; background: var(--accent-fill); color: #fff; font-weight: 600; font-size: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); pointer-events: none; }
+@media (max-width: 820px) { .panel-edge, .panel-bar :is([data-act^="left "], [data-act^="right "]) { display: none; } }
+
+/* The depth chart. */
+.chart .deep { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; }
+.chart .deep-fill { fill: var(--c); opacity: .14; }
+.chart .deep-dot { fill: var(--c); stroke: var(--card); stroke-width: 2; }
+:is(.deep, .deep-fill, .deep-dot, .swatch).buy { --c: var(--buy); }
+:is(.deep, .deep-fill, .deep-dot, .swatch).sell { --c: var(--sell); }
+#depth .hint { margin-bottom: 0; }

@@ -1,0 +1,17 @@
+Where the pictures in this folder come from.
+
+zycord-mark.svg   The Zycord logo, as it is in Zycord's own public code: gitlab.com/zycord-group/zycord-swap,
+                  web/assets/zycord-mark.svg. LGPL-3.0-or-later, https://www.gnu.org/licenses/lgpl-3.0.html
+zycord-icon.svg   The same drawing on a dark tile, and the same as pictures for a phone's home screen and
+zycord-180.png    messages (180, 192 and 512 pixels; full: without round corners, for phones that cut their
+zycord-192.png    own shape; badge: the white outline that Android shows at the top of the screen). Same licence.
+zycord-512.png
+zycord-full.png
+zycord-badge.png
+zcd-coin.svg      The ZCD coin, as Zycord's own wallet draws it: gitlab.com/zycord-group/zycord-node v0.7.1,
+                  wallet/webui/assets/index.html. MIT License, Copyright (c) 2026 The Zycord Contributors,
+                  https://gitlab.com/zycord-group/zycord-node/-/blob/v0.7.1/LICENSE
+waves.svg         Backgrounds drawn for this page.
+ripples.svg
+
+These licences cover the drawings. They say nothing about using the logo as a brand.

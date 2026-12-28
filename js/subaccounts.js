@@ -51,7 +51,7 @@ export function stateOf(move, withdrawals, late) {
 // ---------------------------------------------------------------- the page
 
 // subAccounts builds the page out of what app.js hands it.
-export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, openKey, seal, generate, validBox, secondFactor, backup, switchTo, restore,
+export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, openKey, seal, generate, validBox, owned, secondFactor, backup, switchTo, restore,
   rows, withdraw, loadWithdrawals, saveWithdrawals, store = globalThis.localStorage }) {
   const V = { seen: new Map(), others: [], at: 0, busy: false }; // seen: what each account holds, by its public key
   const get = (key) => { try { const v = JSON.parse(store.getItem(key) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
@@ -125,7 +125,7 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
   async function make(name, program) {
     try {
       const { pass } = await openKey({ title: "Your passcode", confirm: "Open the account",
-        text: `The new account gets its own trading key, kept in this browser under the same passcode.${secondFactor() ? " It starts without your passkey: open it and add one under Account safety." : ""}` });
+        text: `The new account gets its own trading key, kept in this browser under the same passcode.${secondFactor() ? " It starts without your second factor: open it and turn it on under Account safety." : ""}` });
       const k = await generate();
       const box = await seal(k.key, { x: k.x, y: k.y }, pass, S.cfg.vault);
       keep(box, { name, program }); // before the wallet hears of it: a registered key must not get lost
@@ -138,7 +138,7 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
     try {
       const out = await act("register", { x: box.x, y: box.y }, "Open another account", "Your wallet opens the account and becomes its owner.");
       keep(box, { sent: Date.now() });
-      toast(`${out?.index !== undefined ? `Opened as account #${out.index}. You can use it from the next batch on.` : "Registration sent."} Download a backup of its key.`, "ok");
+      toast(`${out?.index !== undefined ? `Opened as account #${out.index}. You can use it from the next batch on.` : "Registration sent."}${owned(box) ? "" : " Download a backup of its key."}`, "ok");
     } catch (e) { toast(`The account is not open yet: ${e.message}`, "bad"); }
     await refresh(true);
     draw();
@@ -245,18 +245,18 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
   // ---- the page itself
 
   function row(e) {
-    const a = seen(e), f = V.seen.get(e.box.x)?.futures, used = e.box.x === S.box?.x, [zcd, usd] = coins();
+    const a = seen(e), f = V.seen.get(e.box.x)?.futures, used = e.box.x === S.box?.x, [zcd, usd] = coins(), shared = e.round || a?.round !== undefined;
     const amount = (k, c) => (a?.found ? [fmt.fromUnits(a.balance[k], c.decimals), BigInt(a.inbox[k]) > 0n ? h("div", { class: "muted small" }, `+ ${fmt.fromUnits(a.inbox[k], c.decimals)} arriving`) : null] : "–");
-    const state = !a ? "Checking…" : !a.found ? (Date.now() - (e.sent || 0) < SENT ? "Registration sent" : "Not open yet") : !a.inTree ? "Opens with the next batch" : a.guard?.stop ? "Stopped: open it to see why" : a.exitAt ? "Leaving" : a.lock?.own ? "Locked" : "";
+    const state = !a ? "Checking…" : !a.found ? (shared ? "Opens when you pay in" : Date.now() - (e.sent || 0) < SENT ? "Registration sent" : "Not open yet") : !a.inTree ? "Opens with the next batch" : a.guard?.stop ? "Stopped: open it to see why" : a.exitAt ? "Leaving" : a.lock?.own ? "Locked" : "";
     const opening = async (ev) => { ev.target.disabled = true; await switchTo(e.box); };
     return h("tr", { class: used ? "mine" : "", "data-account": e.box.x },
-      h("td", {}, h("div", {}, called(e)), e.program ? h("span", { class: "pill grey" }, "Trading program") : null, state ? h("div", { class: "muted small" }, state) : null),
+      h("td", {}, h("div", {}, called(e)), shared ? h("a", { class: "pill blue", href: "#/vaults" }, "Shared vault") : null, e.program ? h("span", { class: "pill grey" }, "Trading program") : null, state ? h("div", { class: "muted small" }, state) : null),
       h("td", { class: "num" }, amount("base", zcd)),
       h("td", { class: "num" }, amount("quote", usd), f?.positions?.length ? h("div", { class: "muted small" }, `${fmt.fromUnits((BigInt(f.equity) / 10000n) * 10000n, usd.decimals)} with ${f.positions.length === 1 ? "its open position" : `${f.positions.length} open positions`}`) : null),
       h("td", { class: "num" }, h("div", { class: "row-btns" },
         a && !a.found && state === "Not open yet" ? h("button", { class: "btn-link", type: "button", onclick: () => register(e.box) }, "Register") : null,
         false ? h("button", { class: "btn-link", type: "button", onclick: () => exportKey(e) }, "Key file") : null,
-        a?.found ? h("button", { class: "btn-link", type: "button", onclick: () => backup(e.box) }, "Backup") : null,
+        a?.found && !owned(e.box) ? h("button", { class: "btn-link", type: "button", onclick: () => backup(e.box) }, "Backup") : null,
         h("button", { class: "btn-link", type: "button", onclick: () => rename(e) }, "Rename"),
         used ? h("span", { class: "pill ok" }, "In use") : h("button", { class: "btn btn-ghost", type: "button", onclick: opening }, "Open"))));
   }
@@ -284,5 +284,7 @@ export function subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, op
           h("p", { class: "muted small" }, "Give each program an account of its own. Its key trades only there, and you limit what it can lose by what you put in. Its key file is left out here: a program cannot reach this demo, which runs only in your browser."))));
   }
 
-  return { view, refresh, keep, list, label: () => label(current(), S.account?.found ? S.account.index : null), several: () => list().length > 1 };
+  const letGo = (xs) => save(all().filter((e) => !xs.includes(e.box.x)));
+
+  return { view, refresh, keep, letGo, list, label: () => label(current(), S.account?.found ? S.account.index : null), several: () => list().length > 1 };
 }

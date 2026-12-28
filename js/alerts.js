@@ -1,5 +1,5 @@
 // Sounds, messages on the screen while the page is in the background, and price alerts. All of it runs in this
-// page: the exchange knows nothing of it, and nothing comes once the page is closed.
+// page: the exchange knows nothing of it, and nothing comes once the page is closed. phonealerts.js has what does.
 
 const KEEP = 20; // price alerts
 

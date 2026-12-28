@@ -8,7 +8,7 @@ import { walletGains } from "./walletgains.js";
 const SHOWN = 20; // rows of the list before "Show more"
 
 // walletPage builds the page out of what app.js hands it.
-export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rates, sent, draw, api, toast, futures }) {
+export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rates, sent, draw, api, toast, futures, ownCard }) {
   const V = { show: "all", rows: SHOWN };
   const gains = walletGains({ h, S, api, tusd, toast, futures, sent, price: () => mid(S.book), draw });
   const amount = (asset, v) => fmt.fromUnits(v, coins()[asset].decimals);
@@ -45,7 +45,7 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
           h("td", { class: "num" }, h("div", { class: "row-btns" },
             h("button", { class: "btn-link", type: "button", disabled: !open, onclick: go(r.asset, "deposit") }, "Deposit"),
             h("button", { class: "btn-link", type: "button", disabled: !open, onclick: go(r.asset, "withdraw") }, "Withdraw"))))))),
-      h("p", { class: "hint" }, S.account.wallet ?
+      ownCard() ? null : h("p", { class: "hint" }, S.account.wallet ?
         `Outside your demo account, your made-up wallet holds ${amount(0, S.account.wallet.base)} ZCD and ${amount(1, S.account.wallet.quote)} tUSD.` :
         "This is what you hold on the exchange. The page cannot see your own wallet: open your Zycord wallet for what it holds."));
   }
@@ -82,7 +82,7 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
     const stop = needAccount();
     const found = S.account?.found;
     const head = [h("h1", {}, "Wallet"), h("p", { class: "lead" }, "Everything you hold in this demo, what you gained or lost, and every deposit and withdrawal with its status."), stop];
-    if (!found) return h("div", {}, head);
+    if (!found) return h("div", {}, head, ownCard());
     const rows = rowsNow();
     const priced = rows.every((r) => r.worth !== null);
     const worth = (f) => rows.reduce((t, r) => t + (r.worth === null || r.total === 0n ? 0n : (r.worth * f(r)) / r.total), 0n);
@@ -93,6 +93,7 @@ export function walletPage({ h, S, coins, tusd, needAccount, money, orders, rate
         tile("Available", worth((r) => r.free), "to trade or withdraw"),
         tile("In use", worth((r) => r.orders + r.futures), "in open orders and backing futures")),
       holdingsCard(rows, !stop),
+      ownCard() ? h("div", { class: "mt" }, ownCard()) : null,
       S.cfg.futures?.length ? h("div", { class: "mt" }, futures.positions()) : null,
       stop ? null : graph.view(),
       gains.gainsCard(),
