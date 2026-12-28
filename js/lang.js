@@ -10,7 +10,7 @@
 // Each has a file js/lang/<code>.js, loaded when the language is chosen. es and zh have every text of the page;
 // in the others a text may be missing, and is then shown in English.
 const TRANSLATED = [["es", "Español"], ["zh", "中文"], ["ru", "Русский"], ["fr", "Français"], ["de", "Deutsch"], ["pt", "Português (Brasil)"], ["tr", "Türkçe"], ["uk", "Українська"], ["ja", "日本語"], ["ko", "한국어"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt"], ["hi", "हिन्दी"], ["th", "ไทย"], ["ha", "Hausa"]];
-export const LANGUAGES = [["en", "English"]];
+export const LANGUAGES = [["en", "English"], ...TRANSLATED];
 
 const MARKS = ["title", "aria-label", "placeholder"];
 const LEAVE = "script, style, svg style, [translate=no]";

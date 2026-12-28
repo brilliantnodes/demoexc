@@ -153,7 +153,7 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
     };
     return h("div", { class: "card", id: "checkOwes" }, h("h2", {}, "2. What it owes in all"),
       b ? body() : h("div", { class: "empty" }, "Not known right now."),
-      limits([live() ? "The server read every batch since the first and worked out every account again. The result has the same root as the vault. One account more, less or different would give another root." : "The demo adds up every account and what waits in its queues, and compares that with the money that went in and out.",
+      limits([live() ? "The server read every batch since the first and worked out every account again. The result has the same root as the vault. One account more, less or different would give another root." : "The sandbox adds up every account and what waits in its queues, and compares that with the money that went in and out.",
         "Open futures positions count with their profit or loss at the last proven prices."],
       ["What comes later. It is true for the block above, and worked out again every few seconds.", "What the exchange owes outside the vault, for example to suppliers.", "Whether the insurance fund is large enough for the next price jump."]));
   }

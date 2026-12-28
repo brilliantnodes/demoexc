@@ -3,7 +3,7 @@
 import { LANGUAGES } from "./lang.js";
 
 export function languageButton({ button, h, prefs, language, toast }) {
-  if (LANGUAGES.length < 2) return; // the online demo is in English only
+  if (LANGUAGES.length < 2) return; // a copy of the page with one language only
   const code = h("span", { class: "lang-code", translate: "no" });
   const list = h("div", { class: "lang-menu", id: "langMenu", role: "menu", "aria-label": "Language", hidden: true });
   const items = LANGUAGES.map(([c, name]) => h("button", { type: "button", role: "menuitemradio", lang: c, translate: "no", tabindex: "-1", "data-lang": c, onclick: () => choose(c) }, name));

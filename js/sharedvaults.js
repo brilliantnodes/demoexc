@@ -264,7 +264,7 @@ export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, l
       h("h1", {}, "Shared vaults"),
       h("p", { class: "lead" }, "One person trades for some days with money that several people paid in. Then everything is closed, and what came back is divided."),
       h("div", { class: "note warn mb" }, h("div", { "data-both": "" }, h("b", {}, "You can lose money, up to all of it. "), "How a leader did before says nothing about the next round.")),
-      d && d.day < 3600 ? h("div", { class: "note info mb" }, h("div", {}, `Everything here is made up: no real leaders, customers or money. A round's day lasts ${span(d.day)}, so that you can try a whole round.`)) : null,
+      d && d.day < 3600 ? h("div", { class: "note info mb" }, h("div", {}, `Everything here is made up: no real leaders, customers or money. Here a round's day lasts ${span(d.day)}, so that you can try a whole round.`)) : null,
       V.error ? h("div", { class: "note bad mb" }, V.error) : d?.note ? h("div", { class: "note info mb" }, d.note) : null,
       !d ? h("div", { class: "loading" }, "Loading…") : [
         section("Your rounds", mine),
