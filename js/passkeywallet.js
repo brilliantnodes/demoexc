@@ -3,6 +3,7 @@
 //
 // The key and everything that is signed are the work of a WebAssembly program (web/pagewallet). This file shows what the
 // program read in a call, asks the passkey and keeps the wallet's address.
+import { lotsIn } from "./coins.js";
 import * as fmt from "./format.js";
 import { handheld, obstacle, onPhone, PHONE } from "./secondfactor.js";
 
@@ -124,6 +125,9 @@ export const SAYS = {
   lock: ["Lock your account", "Trading stops. Withdrawals and exits to this wallet still work."],
   unlock: ["Ask to unlock your account", "Trading is possible again after 7 days."],
   exit: ["Request your exit", "The exchange closes your positions and pays everything to this wallet."],
+  "approve-coin": ["Allow deposits of this coin", "The exchange's contract may then take the coins of the deposits that you make."],
+  "deposit-coin": ["Deposit coins", "The coins go from this wallet into your account at the exchange."],
+  "send-coin": ["Send coins", "Compare the whole address. Nobody can bring back coins that went to a wrong one."],
   "send-zcd": ["Send ZCD", "Compare the whole address. Nobody can bring back coins that went to a wrong one."],
   "send-dollars": ["Send dollars", "Compare the whole address. Nobody can bring back coins that went to a wrong one."],
   "bridge-burn": ["Send dollars to the other chain", "They leave this wallet at once and arrive at the address on the other chain."],
@@ -141,11 +145,13 @@ export const SAYS = {
 
 const days = (n) => (String(n) === "1" ? "1 day" : `${n} days`);
 
-// lines are the facts of a step: [label, value, whole address]. `money(coin, units)` writes an amount.
+// lines are the facts of a step: [label, value, whole address]. `money(asset, units)` writes an amount; asset is 0 for
+// ZCD, 1 for the dollars and 1 + its market for a coin (coins.js), and without units it is the asset's name.
 export function lines(name, a, money) {
   const out = [];
-  const zcd = name === "deposit" || name === "send-zcd";
-  if (a.amount !== undefined && name !== "round-claim" && name !== "approve") out.push(["Amount", money(zcd ? 0 : 1, a.amount)]);
+  const asset = a.market !== undefined ? 1 + Number(a.market) : name === "deposit" || name === "send-zcd" ? 0 : 1;
+  if (name === "approve-coin") out.push(["Coin", money(asset)]);
+  else if (a.amount !== undefined && name !== "round-claim" && name !== "approve") out.push(["Amount", money(asset, a.amount)]);
   if (name === "round-claim") out.push(["Coin", String(a.amount) === "1" ? "ZCD" : "tUSD"]);
   if (a.index !== undefined) out.push(["Account", `#${a.index}`]);
   if (a.x) out.push(["Trading key", fmt.shortHex(a.x, 8)]);
@@ -170,7 +176,7 @@ export const cleanWords = (text) => String(text ?? "").toLowerCase().replace(/[^
 // ---------------------------------------------------------------- the wallet on the page
 
 // passkeyWallet builds it out of what app.js hands it.
-export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, coins, seal, keep, phrase, signedIn, signedOut, store = globalThis.localStorage }) {
+export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, assets, seal, keep, phrase, signedIn, signedOut, store = globalThis.localStorage }) {
   const V = { rec: undefined, setup: null, holds: null, at: 0, next: null, made: null };
   const rec = () => {
     if (V.rec === undefined) try { V.rec = JSON.parse(store.getItem(STORE) || "null"); } catch { V.rec = null; }
@@ -179,7 +185,8 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
   const save = (r) => { V.rec = r; store.setItem(STORE, JSON.stringify(r)); store.setItem(WHO, r.address); };
   const on = () => !!(S.cfg?.passkey && rec());
   const here = () => [String(S.cfg.chainId), S.cfg.vault];
-  const money = (coin, v) => `${fmt.fromUnits(v, coins()[coin].decimals)} ${coins()[coin].symbol}`;
+  const assetOf = (asset) => assets().find((c) => c.asset === asset) || { symbol: `coin ${asset - 1}`, decimals: 0 };
+  const money = (asset, v) => (v === undefined ? assetOf(asset).symbol : `${fmt.fromUnits(v, assetOf(asset).decimals)} ${assetOf(asset).symbol}`);
 
   // key gives the wallet key, after the passkey. The caller overwrites it when done.
   async function key() {
@@ -490,24 +497,29 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
   // holds is what the wallet has outside the exchange, in the form of an account's `wallet`.
   const holds = () => (on() && V.holds ? { base: V.holds.zcd, quote: V.holds.dollars } : null);
 
+  // inWallet is how much of an asset it has; null: not known.
+  const inWallet = (asset) => {
+    const w = live() ? holds() : S.account?.wallet;
+    return !w ? null : BigInt(asset === 0 ? w.base : asset === 1 ? w.quote : lotsIn(live() ? V.holds.coins : S.account.walletCoins, asset - 1));
+  };
+
   async function send() {
     let coin, to, amt, err, unit;
-    const has = () => (live() ? holds() : S.account?.wallet);
     const m = modal(h("h2", {}, "Send coins"),
-      h("label", { class: "field" }, h("span", {}, "Coin"), coin = h("select", { class: "coin", "aria-label": "Coin to send", onchange: () => { unit.textContent = coins()[Number(coin.value)].symbol; } }, coins().map((c, i) => h("option", { value: String(i) }, c.symbol)))),
+      h("label", { class: "field" }, h("span", {}, "Coin"), coin = h("select", { class: "coin", "aria-label": "Coin to send", onchange: () => { unit.textContent = money(Number(coin.value)); } }, assets().map((c) => h("option", { value: String(c.asset) }, c.symbol)))),
       h("label", { class: "field" }, h("span", {}, "To this Zycord wallet"), h("div", { class: "input" }, to = h("input", { class: "mono small", autocomplete: "off", spellcheck: "false", placeholder: "0x02…", id: "sendTo" }))),
-      h("label", { class: "field" }, h("span", {}, "Amount"), h("div", { class: "input" }, amt = h("input", { inputmode: "decimal", placeholder: "0.00", id: "sendAmount" }), unit = h("span", { class: "unit" }, coins()[0].symbol))),
+      h("label", { class: "field" }, h("span", {}, "Amount"), h("div", { class: "input" }, amt = h("input", { inputmode: "decimal", placeholder: "0.00", id: "sendAmount" }), unit = h("span", { class: "unit" }, money(0)))),
       err = h("div", { class: "err" }),
       h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => m.close() }, "Cancel"),
         h("button", { class: "btn", type: "button", id: "sendGo", onclick: async () => {
-          const i = Number(coin.value), v = fmt.toUnits(amt.value, coins()[i].decimals), a = to.value.trim().toLowerCase(), w = has();
+          const i = Number(coin.value), v = fmt.toUnits(amt.value, assetOf(i).decimals), a = to.value.trim().toLowerCase(), has = inWallet(i);
           if (!ADDRESS.test(a)) { err.textContent = "A Zycord wallet's address is 0x02 and 62 more letters and digits."; return; }
           if (a === rec().address) { err.textContent = "That is this wallet's own address."; return; }
           if (!v) { err.textContent = "Enter an amount."; return; }
-          if (w && v > BigInt(i ? w.quote : w.base)) { err.textContent = "Your wallet does not hold that much."; return; }
+          if (has !== null && v > has) { err.textContent = "Your wallet does not hold that much."; return; }
           m.close();
           try {
-            await act(i ? "send-dollars" : "send-zcd", { to: a, amount: v.toString() });
+            await act(i > 1 ? "send-coin" : i ? "send-dollars" : "send-zcd", { ...(i > 1 ? { market: i - 1 } : {}), to: a, amount: v.toString() });
             toast("Sent.", "ok");
           } catch (e) { toast(e.message, "bad"); }
           draw();
@@ -541,7 +553,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
     return h("div", { class: "card", id: "ownWallet" },
       h("div", { class: "card-head" }, h("h2", {}, "Your own wallet"), h("span", { class: "pill ok" }, "Opens with your passkey")),
       h("dl", { class: "kv" }, h("dt", {}, "Address"), h("dd", { class: "mono wrap", id: "ownAddress" }, r.address),
-        coins().map((c, i) => [h("dt", {}, c.symbol), h("dd", {}, w ? S.veil(fmt.fromUnits(i ? w.quote : w.base, c.decimals)) : "…")])),
+        assets().map((c) => [h("dt", {}, c.symbol), h("dd", {}, w ? S.veil(fmt.fromUnits(inWallet(c.asset), c.decimals)) : "…")])),
       live() && w && BigInt(w.base) < 6_000_000n ? h("div", { class: "note warn" }, "Every step on the network costs a little ZCD, and your wallet has too little. Have somebody send ZCD to the address above.") : null,
       h("div", { class: "row-btns mt" }, h("button", { class: "btn btn-ghost", type: "button", onclick: copy }, "Copy address"), h("button", { class: "btn btn-ghost", type: "button", id: "ownSend", onclick: send }, "Send"),
         h("button", { class: "btn-link", type: "button", id: "ownWords", onclick: showWords }, "Show my 24 words"), h("button", { class: "btn-link", type: "button", id: "ownRemove", onclick: remove }, "Remove from this browser")),

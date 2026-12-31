@@ -21,14 +21,17 @@ export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unl
   const micro = (v) => `${tusd((BigInt(v) / 10000n) * 10000n)} tUSD`;
 
   // form is the body of the trading form. c: what the page around it knows
-  //   id 0 for the coin, or the futures market      u  its unit              side, ready
+  //   id 0 for ZCD, or the market of a coin (spot: true) or a future      u  its unit              side, ready
   //   book() the order book                         mark() the price now, null for the coin
   //   most(price) the largest amount the account can trade at that price     pos the open position (0n: none)
+  //   isolated     only the trailing stop, for an isolated position, which is in `pocket`
   //   bad({ qty, price }) what is wrong with an order this large, ""         place(orders) sends limit orders at once
   function form(c) {
     const { id, u, side, ready } = c, buy = side === 1, pos = c.pos, size = pos < 0n ? -pos : pos;
     if (A.market !== id) Object.assign(A, { market: id, amount: "", from: "", to: "", worst: "", reduce: false });
-    if (A.kind === TRAIL && !id) A.kind = SCALE;
+    const follows = !!id && !c.spot; // a trailing stop needs a position
+    if (A.kind === TRAIL && !follows) A.kind = SCALE;
+    if (c.isolated) A.kind = TRAIL;
     const closes = !!pos && pos > 0n !== buy; // this side makes the open position smaller
     if (!closes) A.reduce = false;
     let amount, err, most = 0n, order = null;
@@ -150,7 +153,7 @@ export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unl
         } else {
           const base = { kind: p.kind, fut: id, side, qty: Number(p.qty), reduce: A.reduce };
           const began = await run.start(p.kind === TWAP ? { ...base, n: p.n, every: p.every, worst: Number(p.worst), price: p.price, vary: A.vary } : p.kind === CHASE ? { ...base, worst: Number(p.worst) } :
-            { ...base, side: pos > 0n ? 0 : 1, reduce: true, pos: pos > 0n ? 1 : -1, all: p.qty === size, dist: p.dist });
+            { ...base, ...(c.pocket ? { pocket: c.pocket } : {}), side: pos > 0n ? 0 : 1, reduce: true, pos: pos > 0n ? 1 : -1, all: p.qty === size, dist: p.dist });
           toast(began.pending ? "The exchange has not answered yet. This page keeps trying." : p.kind === TRAIL ? `Your stop is set at ${u.price(p.first)} tUSD and follows the price.` : "It runs. Keep this page open.", began.pending ? "bad" : "ok");
         }
         A.amount = amount.value = "";
@@ -184,7 +187,7 @@ export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unl
         h("p", { class: "hint first" }, `A stop-loss for your open position that follows the price when it moves in your favour, and stays where it is when the price turns.`),
         input("dist", "Distance from the best price", "%", () => ({ by: "0.1", dec: 2, min: "0.1", start: "2" }))[0], field.amount, bar.el],
     };
-    const kinds = [[SCALE, "Scale"], [TWAP, "Over time"], [CHASE, "Chase"], ...(id ? [[TRAIL, "Trailing stop"]] : [])];
+    const kinds = [[SCALE, "Scale"], [TWAP, "Over time"], [CHASE, "Chase"], ...(follows ? [[TRAIL, "Trailing stop"]] : [])].filter(([k]) => !c.isolated || k === TRAIL);
     const names = { [SCALE]: `Place the orders to ${buy ? "buy" : "sell"}`, [TWAP]: `Start to ${buy ? "buy" : "sell"}`, [CHASE]: `Start to ${buy ? "buy" : "sell"}`, [TRAIL]: "Set the trailing stop" };
     const alone = { [TWAP]: "If you close the page, nothing more is traded.", [CHASE]: "If you close the page, the order stays in the book at its last price.", [TRAIL]: "If you close the page, the stop stays where it was last." };
     const el = [

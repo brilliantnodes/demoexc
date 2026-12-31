@@ -218,6 +218,7 @@ h2 { font-weight: 650; letter-spacing: -.02em; }
 .bal .sym::before, .market-pick::before { content: ""; flex: none; width: 20px; height: 20px; border-radius: 50%; color: #fff; font: 700 12px/20px var(--display); text-align: center; letter-spacing: 0; }
 .bal:nth-child(1) .sym::before, .market-pick[data-sym="ZCD"]::before { background: url("../img/zcd-coin.svg") center / contain no-repeat; }
 .bal:nth-child(2) .sym::before { content: "T"; background: linear-gradient(135deg, #12a67a, #087f6d); }
+.bal:nth-child(n+3) .sym::before { background: linear-gradient(135deg, #6a4df0, #3a5ae8); }
 .market-pick::before { width: 24px; height: 24px; font-size: 14px; line-height: 24px; background: var(--zy-fill); }
 .market-pick[data-sym="BTC"]::before { content: "₿"; background: linear-gradient(135deg, #f9a83a, #e0780c); }
 .market-pick[data-sym="ETH"]::before { content: "Ξ"; background: linear-gradient(135deg, #7f94f5, #4a5bd0); }

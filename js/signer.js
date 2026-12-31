@@ -50,6 +50,11 @@ export async function signWithdrawal(key, chainId, vault, w) {
   return call(s.signWithdrawal, key, chainId, vault, JSON.stringify(w));
 }
 
+export async function signMove(key, chainId, vault, m) {
+  const s = await loadSigner();
+  return call(s.signMove, key, chainId, vault, JSON.stringify(m));
+}
+
 export async function signCancel(key, chainId, vault, c) {
   const s = await loadSigner();
   return call(s.signCancel, key, chainId, vault, JSON.stringify(c));

@@ -21,12 +21,12 @@ export function priceAt(candles, step) {
   };
 }
 
-// curve works out the points. `now` is { worth, base, pos }: all dollars with gains and losses (futures included,
-// coins not), lots of the coin, and contracts by market. `price(market, t)` is a price per lot or contract.
-// `events` are { at, market, buy, qty, quote, fee } (trades), { at, asset, amount } (paid in; below 0: taken out; coins
-// in lots) and { at, market, change } (funding index). Gives { t, value, gain } for each of `times`, oldest first.
+// curve works out the points. `now` is { worth, base, pos, coins }: all dollars with gains and losses (futures included,
+// coins not), lots of ZCD, contracts by market, and lots of the other spot coins by market. `price(market, t)` is a price
+// per lot or contract. `events` are { at, market, buy, qty, quote, fee } (trades), { at, asset, amount } (paid in; below
+// 0: taken out; coins in lots, assets as in coins.js) and { at, market, change } (funding index). Gives { t, value, gain } for each of `times`, oldest first.
 export function curve({ times, now, price, events }) {
-  const end = times.at(-1), pos = { ...now.pos };
+  const end = times.at(-1), pos = { ...now.pos }, coins = { ...now.coins };
   let base = now.base, cash = now.worth - Object.entries(pos).reduce((s, [m, q]) => s + q * (price(Number(m), end) ?? 0), 0);
   let flow = 0; // paid in after the point, at the prices of then
   const past = events.toSorted((a, b) => b.at - a.at), out = [];
@@ -36,15 +36,16 @@ export function curve({ times, now, price, events }) {
       const e = past[i];
       if (e.change !== undefined) cash += (pos[e.market] || 0) * e.change;
       else if (e.asset !== undefined) {
-        flow += e.asset ? e.amount : e.amount * (price(0, e.at) ?? 0);
-        if (e.asset) cash -= e.amount; else base -= e.amount;
+        const coin = e.asset > 1 ? e.asset - 1 : 0;
+        flow += e.asset === 1 ? e.amount : e.amount * (price(coin, e.at) ?? 0);
+        if (e.asset === 1) cash -= e.amount; else if (coin) coins[coin] = (coins[coin] || 0) - e.amount; else base -= e.amount;
       } else {
         const by = e.buy ? e.qty : -e.qty;
-        if (e.market) pos[e.market] = (pos[e.market] || 0) - by; else base -= by;
+        if (e.market in coins) coins[e.market] -= by; else if (e.market) pos[e.market] = (pos[e.market] || 0) - by; else base -= by;
         cash += (e.buy ? e.quote : -e.quote) + e.fee;
       }
     }
-    const value = cash + (base ? base * (price(0, t) ?? 0) : 0) + Object.entries(pos).reduce((s, [m, q]) => s + (q ? q * (price(Number(m), t) ?? 0) : 0), 0);
+    const value = cash + (base ? base * (price(0, t) ?? 0) : 0) + [...Object.entries(pos), ...Object.entries(coins)].reduce((s, [m, q]) => s + (q ? q * (price(Number(m), t) ?? 0) : 0), 0);
     out.push({ t, value, flow });
   }
   out.reverse();
@@ -64,7 +65,7 @@ const long = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }), date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
 // valueGraph makes the card. holdings() is the wallet page's rows (holdings.js), moves() its deposits and withdrawals.
-export function valueGraph({ h, S, api, tusd, currency, holdings, moves, futures }) {
+export function valueGraph({ h, S, api, tusd, currency, holdings, moves, futures, worthOf }) {
   const V = { period: "1d", what: "value", points: null, note: "", at: null, asked: 0, busy: false, index: null, wide: 0 };
   const money = (v) => `${S.veil(`${v < 0 ? "−" : ""}${tusd(BigInt(Math.round(Math.abs(v) / 10000)) * 10000n)}`)} tUSD`;
   const svg = node("svg", { class: "chart", role: "img", height: H, tabindex: "0" });
@@ -104,21 +105,25 @@ export function valueGraph({ h, S, api, tusd, currency, holdings, moves, futures
       if (!all) throw new Error("There are too many trades in this period to draw. Choose a shorter one.");
       const first = Math.min(...m.moves.map((x) => x.at || now), ...(all.length ? [all[0].time] : []), now - 600);
       const from = Math.max(now - span, m.cut || !m.complete ? 0 : first - 60, pnl.since || 0), step = stepFor(now - from);
-      const lot = Number(S.cfg.assets.spotLot || 1), pos = {};
-      for (const [k, o] of Object.entries(pnl.open || {})) pos[k] = o.pos;
-      if (pnl.since) for (const p of futures.positionsNow() || []) pos[p.market] ??= p.pos; // open since before the count
-      const used = [...new Set([0, ...Object.keys(pos).map(Number), ...all.map((t) => t.market)])];
+      const lot = Number(S.cfg.assets.spotLot || 1), pos = {}, total = (asset) => Number(rows.find((r) => r.asset === asset).total);
+      const coins = Object.fromEntries((S.cfg.coins || []).map((c) => [c.id, total(1 + c.id)]));
+      const counted = new Set(), add = (acct, k, n) => { counted.add(`${acct}/${k}`); pos[k] = (pos[k] || 0) + n; };
+      for (const [k, o] of Object.entries(pnl.open || {})) add(index, k, o.pos);
+      for (const [acct, open] of Object.entries(pnl.pockets || {})) for (const [k, o] of Object.entries(open)) add(acct, k, o.pos);
+      if (pnl.since) for (const p of futures.positionsNow() || []) if (!counted.has(`${index + (p.pocket || 0)}/${p.market}`)) add(index + (p.pocket || 0), p.market, p.pos); // open since before the count
+      const used = [...new Set([0, ...Object.keys(coins).filter((k) => coins[k]).map(Number), ...Object.keys(pos).map(Number), ...all.map((t) => t.market), ...m.moves.filter((x) => x.asset > 1).map((x) => x.asset - 1)])];
       const back = Math.max(0, from - 100 * step);
       const [prices, funds] = await Promise.all([
         Promise.all(used.map((k) => api(`api/op/v1/candles/${k}?step=${step}&from=${back}`).then((c) => [k, priceAt(c, step)]))).then((l) => new Map(l)),
-        Promise.all(used.filter(Boolean).map((k) => api(`api/op/v1/funding/${k}?from=${from - (from % 3600)}`).then((l) => l.map((f) => ({ market: k, change: f.change, at: Math.min(f.time + 3600, now) }))))).then((l) => l.flat())]);
+        Promise.all(used.filter((k) => k && !(k in coins)).map((k) => api(`api/op/v1/funding/${k}?from=${from - (from % 3600)}`).then((l) => l.map((f) => ({ market: k, change: f.change, at: Math.min(f.time + 3600, now) }))))).then((l) => l.flat())]);
       const times = [];
       for (let t = now; t > from; t -= step) times.unshift(t);
       times.unshift(from);
       const events = [...all.map((t) => ({ ...t, at: t.time })), ...funds,
         ...m.moves.map((x) => ({ at: x.at, asset: x.asset, amount: (x.kind === "deposit" ? 1 : -1) * Number(x.amount) / (x.asset ? 1 : lot) }))];
-      const points = curve({ times, now: { worth: Number(rows[1].total), base: Number(rows[0].total) / lot, pos }, events,
-        price: (k, t) => (t >= now ? (k ? futures.marketsNow()?.find((x) => x.id === k)?.mark : null) ?? prices.get(k)(t) : prices.get(k)?.(t) ?? null) });
+      const nowOf = (k) => { const v = k ? worthOf(k) : null; return v === null ? null : Number(v); };
+      const points = curve({ times, now: { worth: total(1), base: total(0) / lot, pos, coins }, events,
+        price: (k, t) => (t >= now ? nowOf(k) : null) ?? prices.get(k)?.(t) ?? null });
       if (period !== V.period || S.account?.index !== index) return;
       Object.assign(V, { points, index, note: pnl.since > now - span ? `Trades are counted from ${long.format(new Date(pnl.since * 1000))}.` : m.complete ? "" : "Still reading older deposits, so the graph may change." });
     } catch (e) {

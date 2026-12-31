@@ -6,8 +6,8 @@
 
 import { words } from "./reasons.js";
 
-// record is what to keep of an accepted withdrawal `w` with receipt `rc`.
-export const record = (w, rc) => ({ seq: rc.seq, batch: rc.batch, base: w.base, quote: w.quote, nonce: w.nonce });
+// record is what to keep of an accepted withdrawal `w` with receipt `rc`. With `coin`, a market, `base` counts its lots.
+export const record = (w, rc) => ({ seq: rc.seq, batch: rc.batch, base: w.base, quote: w.quote, ...(w.coin ? { coin: w.coin } : {}), nonce: w.nonce });
 
 // applyWithdrawals brings `list` (oldest first) up to date in place and returns the withdrawals
 // whose outcome changed since the last call: voided, skipped, or paid after all.

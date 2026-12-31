@@ -46,12 +46,20 @@ export function remedy({ equity, need }) {
 
 export const RISK = "With futures you can lose all the tUSD in this account quickly. The exchange closes positions without asking, and prices can jump past the level at which you expected to be closed.";
 
+export const RISK_ALONE = "Only the money behind this position is at stake. The exchange closes it without asking, and prices can jump past the level at which you expected it to be closed.";
+
 const TITLE = ["Your margin has recovered", "Early warning: your margin is getting low", "Margin call: act now", "Your margin is too low and the exchange is closing positions"];
 export const title = (level) => TITLE[level] || "Message";
 
-// words is the warning's text; usd writes an amount.
-export function words(level, m, usd) {
+// words is the warning's text; usd writes an amount. `name` is that of an isolated position, if it is about one.
+export function words(level, m, usd, name) {
   const { add, share } = remedy(m);
+  if (name) {
+    const more = usd(up(add, 10000n) * 10000n);
+    return { title: level === BELOW ? `The margin of your isolated ${name} is too low and the exchange is closing it` : level === CALL ? `Margin call: act now on your isolated ${name}` : `Early warning: the margin of your isolated ${name} is getting low`,
+      have: `It has ${usd(m.equity)} tUSD behind it, gains and losses included. ` + (level === BELOW ? `It needs at least ${usd(m.need)} tUSD.` : `Below ${usd(m.need)} tUSD the exchange starts closing it.`),
+      act: `To end this warning, ${share === null ? "" : `close about ${share}% of it or `}add about ${more} tUSD to it. The rest of your money is not at stake.` };
+  }
   const have = `You have ${usd(m.equity)} tUSD of margin, gains and losses included. `
     + (level === BELOW ? `Your open positions need at least ${usd(m.need)} tUSD.` : `Below ${usd(m.need)} tUSD the exchange starts closing your positions.`);
   const cent = 10000n;

@@ -1,6 +1,7 @@
 // What an account traded, in the words of the page and of the file that people take with them.
 import * as fmt from "./format.js";
 import { status } from "./holdings.js";
+import { placeOf } from "./isolated.js";
 import { count, head, num, time } from "./xlsx.js";
 
 const KINDS = {
@@ -10,13 +11,15 @@ const KINDS = {
 
 const div = (a, b) => (a < 0n ? -((-a * 2n + b) / (b * 2n)) : (a * 2n + b) / (b * 2n)); // to the nearest
 
-// units says how the amounts of market `id` read: of spot (0) in the coin itself, else of the futures market `m`.
-export function units(id, assets, markets) {
-  const spot = id === 0, m = markets.find((x) => x.id === id);
-  const dec = spot ? assets.base.decimals : m?.amountDecimals ?? 0;
-  const scale = spot ? BigInt(assets.spotLot || 1) : 1n;
+// units says how the amounts of market `id` read: of ZCD (0) and of the other `coins` in the coin itself, else of the
+// futures market.
+export function units(id, assets, markets, coins = []) {
+  const zcd = id === 0, coin = coins.find((x) => x.id === id), m = coin || markets.find((x) => x.id === id);
+  const dec = zcd ? assets.base.decimals : m?.amountDecimals ?? 0;
+  const scale = zcd ? BigInt(assets.spotLot || 1) : 1n;
   return {
-    name: spot ? `${assets.base.symbol} spot` : `${m?.symbol ?? `Market ${id}`} futures`, sym: spot ? assets.base.symbol : m?.symbol ?? "", dec,
+    spot: zcd || !!coin,
+    name: zcd ? `${assets.base.symbol} spot` : coin ? `${coin.symbol} spot` : `${m?.symbol ?? `Market ${id}`} futures`, sym: zcd ? assets.base.symbol : m?.symbol ?? "", dec,
     qty: (q) => BigInt(q) * scale,
     // price is the average of `quote` for `q`, in the dollar token's smallest unit for one whole coin.
     price: (quote, q) => div(BigInt(quote) * 10n ** BigInt(dec), BigInt(q) * scale),
@@ -24,11 +27,11 @@ export function units(id, assets, markets) {
 }
 
 // trade puts one of the operator's rows (operator/pnl.Trade) in words and whole numbers.
-export function trade(t, assets, markets) {
-  const u = units(t.market, assets, markets), closed = t.closed || 0;
+export function trade(t, assets, markets, coins) {
+  const u = units(t.market, assets, markets, coins), closed = t.closed || 0;
   return { at: t.time, batch: t.batch, market: u.name, sym: u.sym, dec: u.dec, buy: !!t.buy, qty: u.qty(t.qty), closed: u.qty(closed),
-    price: u.price(t.quote, t.qty), value: BigInt(t.quote), fee: BigInt(t.fee), kind: KINDS[t.kind || ""] || t.kind,
-    side: t.market === 0 ? (t.buy ? "Bought" : "Sold") : closed === 0 ? (t.buy ? "Opened long" : "Opened short") :
+    price: u.price(t.quote, t.qty), value: BigInt(t.quote), fee: BigInt(t.fee), kind: KINDS[t.kind || ""] || t.kind, isolated: !!t.acct && placeOf(t.acct) > 0,
+    side: u.spot ? (t.buy ? "Bought" : "Sold") : closed === 0 ? (t.buy ? "Opened long" : "Opened short") :
       `Closed ${t.buy ? "short" : "long"}${closed < t.qty ? `, opened ${t.buy ? "long" : "short"}` : ""}`,
     gain: closed ? BigInt(t.gain || 0) : null, entry: closed ? u.price(t.opened, closed) : null };
 }
@@ -42,21 +45,21 @@ export function tradesSheet(rows, assets, about) {
   return { name: "Trades", widths: [20, 14, 22, 16, 8, 16, 18, 14, 18, 18, 20, 40, 10], freeze: about.length + 2, rows: [
     ...about.map((a) => [a]), [],
     ["Time", "Market", "What", "Amount", "Coin", `Price (${q})`, `Value (${q})`, `Fee (${q})`, "Amount closed", `Average entry (${q})`, `Gain or loss (${q})`, "Reason", "Batch"].map(head),
-    ...rows.map((r) => [time(r.at), r.market, r.side, plain(r.qty, r.dec), r.sym, plain(r.price, d), plain(r.value, d), plain(r.fee, d),
+    ...rows.map((r) => [time(r.at), r.isolated ? `${r.market}, isolated` : r.market, r.side, plain(r.qty, r.dec), r.sym, plain(r.price, d), plain(r.value, d), plain(r.fee, d),
       r.gain === null ? null : plain(r.closed, r.dec), r.gain === null ? null : plain(r.entry, d), r.gain === null ? null : plain(r.gain, d), r.kind, count(r.batch)]),
     ...(rows.length ? [[head("Total"), null, null, null, null, null, null, plain(sums.fee, d), null, null, plain(sums.gain, d)]] : [["No trades in this period."]]),
   ] };
 }
 
-// movesSheet lists deposits and withdrawals (rows of movements()), oldest first.
+// movesSheet lists deposits and withdrawals (rows of movements()), oldest first. `assets` is coins.js assetsOf.
 export function movesSheet(rows, assets, about, when) {
-  const coins = [assets.base, assets.quote];
+  const assetOf = (asset) => assets.find((c) => c.asset === asset) || { symbol: `coin ${asset - 1}`, decimals: 0 };
   return { name: "Deposits and withdrawals", widths: [20, 14, 18, 8, 32, 60, 10], freeze: about.length + 2, rows: [
     ...about.map((a) => [a]), [],
     ["Time", "Type", "Amount", "Coin", "Status", "Note", "Batch"].map(head),
     ...rows.map((m) => {
       const s = status(m, when);
-      return [m.at ? time(m.at) : null, { deposit: "Deposit", exit: "Exit" }[m.kind] || "Withdrawal", plain(m.kind === "deposit" ? m.amount : -m.amount, coins[m.asset].decimals), coins[m.asset].symbol, s.result, s.note, m.batch ? count(m.batch) : null];
+      return [m.at ? time(m.at) : null, { deposit: "Deposit", exit: "Exit" }[m.kind] || "Withdrawal", plain(m.kind === "deposit" ? m.amount : -m.amount, assetOf(m.asset).decimals), assetOf(m.asset).symbol, s.result, s.note, m.batch ? count(m.batch) : null];
     }),
     ...(rows.length ? [] : [["No deposits or withdrawals in this period."]]),
   ] };

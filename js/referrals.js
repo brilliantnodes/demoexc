@@ -20,7 +20,7 @@ export const rate = (r, den) => `${Number(((Number(r) / Number(den)) * 100).toFi
 
 // referralsPart builds the cards out of what app.js hands it.
 export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toast, draw, store = globalThis.localStorage }) {
-  const R = { table: null, mine: null, of: null };
+  const R = { table: null, mine: null, of: null, busy: false, err: "", errOf: null }; // err: why account errOf's last code was not taken
   const code = () => { try { return codeIn(store.getItem(STORE)); } catch { return ""; } };
   const forget = () => { try { store.removeItem(STORE); } catch { /* it is asked again */ } };
 
@@ -44,11 +44,14 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
 
   const mine = () => (S.account?.found && R.of === S.box?.x ? R.mine : null);
 
-  async function use(input, err, btn) {
+  // The page may draw the card anew before the answer is here, so what became of it is kept in R.
+  const failed = () => (R.errOf === S.account?.index ? R.err : "");
+  let err, btn; // of the card on the page
+  const say = (busy, text) => { Object.assign(R, { busy, err: text, errOf: S.account?.index }); err.textContent = text; btn.disabled = busy; };
+  async function use(input) {
     const c = codeIn(input.value);
-    err.textContent = "";
-    if (!c) { err.textContent = "A referral code is a number, such as 12."; return; }
-    btn.disabled = true;
+    if (!c) { say(false, "A referral code is a number, such as 12."); return; }
+    say(true, "");
     try {
       const key = await unlockKey();
       const acct = S.account.index, by = Number(c);
@@ -58,8 +61,9 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
       forget();
       toast(`Code ${c} is in use. You pay less from now on.`, "ok");
       await refresh();
+      R.busy = false;
       draw();
-    } catch (e) { err.textContent = e.message; btn.disabled = false; }
+    } catch (e) { say(false, e.message); }
   }
 
   function mineCard(f) {
@@ -100,7 +104,7 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
     if (!t.refereeOff && !t.referrerShare) return null;
     const open = f && S.account.inTree;
     const link = f ? `${location.origin}${location.pathname}#/start?ref=${f.accounts[0]}` : "";
-    let input, err, btn;
+    let input;
     return h("div", { class: "card", id: "referral" }, h("h2", {}, "Bring a friend"),
       h("p", { class: "muted" }, "This only shows how the software would do it. A link from this demo opens another empty demo: nobody pays or earns anything."),
       h("p", {}, `Your friend pays ${percent(t.refereeOff)} less on the first ${tusd(t.refereeVolume, 0)} tUSD of trades. You get ${percent(t.referrerShare)} of the fees they pay, as credit against your own.`),
@@ -117,8 +121,8 @@ export function referralsPart({ h, S, api, post, zcd, tusd, unlockKey, sign, toa
         open ? h("div", { class: "mt" },
           h("label", { class: "field" }, h("span", {}, "Somebody brought you? Their code"),
             h("div", { class: "input" }, input = h("input", { inputmode: "numeric", autocomplete: "off", placeholder: "12", value: code(), "data-keep": "refCode" }),
-              btn = h("button", { class: "btn-link", type: "button", onclick: () => use(input, err, btn) }, "Use it"))),
-          err = h("div", { class: "err" }), h("p", { class: "hint" }, "Once for each wallet. It cannot be changed later.")) :
+              btn = h("button", { class: "btn-link", type: "button", disabled: R.busy || null, onclick: () => use(input) }, "Use it"))),
+          err = h("div", { class: "err" }, failed()), h("p", { class: "hint" }, "Once for each wallet. It cannot be changed later.")) :
           code() ? h("p", { class: "hint" }, `You came with code ${code()}. You can use it here once your account is open.`) : null);
   }
 

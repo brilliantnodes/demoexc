@@ -4,7 +4,9 @@
 //
 // The server reads the chain and adds up. Only the check of the own balance is done here, in the browser, from the
 // trading key that this browser has and not from one the server names.
+import { isCoin } from "./coins.js";
 import * as fmt from "./format.js";
+import { mainOf } from "./isolated.js";
 import { loadSigner } from "./signer.js";
 
 const EVERY = 10_000;
@@ -23,6 +25,16 @@ export function totals(c, a) {
   return { owed, holds, left: holds === null ? null : holds - owed, short: short > 0n ? short : 0n };
 }
 
+// coinTotals is the same for one of the other spot coins, which nobody can owe the exchange. The vault counts them in lots,
+// and what it holds is in the coin's smallest units: left is rounded towards nothing if there is more, away from it if
+// there is less.
+export function coinTotals(x) {
+  const unit = big(x.unit), owed = big(x.customers) + big(x.deposits) + big(x.kept);
+  if (x.holds === null || x.holds === undefined || unit <= 0n) return { owed, holds: null, left: null, short: 0n };
+  const holds = big(x.holds), left = holds - owed * unit;
+  return { owed, holds: holds / unit, left: left < 0n ? -((-left + unit - 1n) / unit) : left / unit, short: 0n };
+}
+
 // checkCard leads to the page from where somebody wonders about their money.
 export const checkCard = (h) => h("div", { class: "card mt check-card", id: "checkCard" },
   h("div", {}, h("h2", {}, "Is the money really there?"), h("p", { class: "muted" }, "See what the vault holds against everything the exchange owes its customers, and check your own balance in your browser.")),
@@ -35,7 +47,7 @@ export function verdict(c) {
   if (c.state === "reading") return { state: "wait", why: "batches" };
   if (c.state !== "same") return { state: "none", why: "missing" };
   if (!c.complete) return c.why ? { state: "none", why: "missing" } : { state: "wait", why: "events" };
-  const t = [totals(c, 0), totals(c, 1)];
+  const t = [totals(c, 0), totals(c, 1), ...(c.coins || []).map(coinTotals)];
   if (t.some((x) => x.left !== null && x.left < 0n)) return { state: "bad", why: "money", missing: t.map((x) => (x.left !== null && x.left < 0n ? -x.left : 0n)) };
   if (t.some((x) => x.short > 0n)) return { state: "bad", why: "short", missing: t.map((x) => x.short) };
   if (t.some((x) => x.left === null)) return { state: "none", why: "holds" };
@@ -43,7 +55,13 @@ export function verdict(c) {
 }
 
 // ownLeaf is what the browser hashes: the server's figures under the customer's own key.
-export const ownLeaf = (p, box) => ({ x: box.x.toLowerCase(), y: box.y.toLowerCase(), index: p.index, base: p.base, quote: p.quote, nonce: p.nonce, lock: p.lock, slots: p.slots, siblings: p.siblings });
+export const ownLeaf = (p, box) => ({ x: box.x.toLowerCase(), y: box.y.toLowerCase(), index: p.index, base: p.base, quote: p.quote, nonce: p.nonce, lock: p.lock, back: !!p.back, slots: p.slots, siblings: p.siblings });
+
+// allOne says whether the isolated positions of the account belong to it and lead to the same root as the rest of it.
+export function allOne(p, root, others) {
+  const list = p.pockets || [], at = new Set(list.map((q) => Number(q.index)));
+  return at.size === list.length && list.every((q, i) => Number(q.index) !== Number(p.index) && mainOf(Number(q.index)) === Number(p.index) && others[i] === root);
+}
 
 // judge says what came of the own check. root is what the browser worked out. It has to be the root that the rest of the
 // page shows as the vault's: a server could make up a tree for the customer and name the true root elsewhere. "moved": the
@@ -64,11 +82,13 @@ async function climb(leaf) {
 // decimal writes a root as the node does.
 export const decimal = (root) => BigInt(root).toString();
 
-export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
+export function checkPage({ h, S, api, draw, toast, assets, live, contracts }) {
   const V = { data: null, at: 0, error: "", mine: null, busy: false };
-  const amt = (v, a) => fmt.fromUnits(v, coins()[a].decimals);
-  const sym = (a) => coins()[a].symbol;
-  const both = (v) => [0, 1].filter((a) => v[a] > 0n).map((a) => `${amt(v[a], a)} ${sym(a)}`).join(" and ");
+  const assetOf = (a) => assets().find((x) => x.asset === a) || { symbol: `coin ${a - 1}`, decimals: 0 };
+  const amt = (v, a) => fmt.fromUnits(v, assetOf(a).decimals);
+  const sym = (a) => assetOf(a).symbol;
+  // both writes the amounts above nothing out of a verdict's list, whose places after the first two are c.coins.
+  const both = (v, c) => v.map((x, i) => [x, i < 2 ? i : 1 + c.coins[i - 2].market]).filter(([x]) => x > 0n).map(([x, a]) => `${amt(x, a)} ${sym(a)}`).join(" and ");
 
   async function refresh(now = false) {
     if (!now && Date.now() - V.at < EVERY) return;
@@ -87,10 +107,11 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
       let mine = null;
       for (let i = 0; i < 4 && (!mine || mine.state === "moved"); i++) {
         const p = await api(`api/check/proof?x=${box.x}&y=${box.y}`);
-        const root = p.found ? await climb(ownLeaf(p, box)) : "";
+        const root = p.found ? await climb(ownLeaf(p, box)) : "", others = [];
+        for (const q of p.found ? p.pockets || [] : []) others.push(await climb(ownLeaf(q, box)));
         await refresh(true);
         if (V.error) throw new Error(V.error);
-        mine = { x: box.x, p, root, state: p.found ? judge(p, root, V.data) : "none" };
+        mine = { x: box.x, p, root, state: !p.found ? "none" : allOne(p, root, others) ? judge(p, root, V.data) : "bad" };
       }
       if (mine.state === "moved") throw new Error("New batches came during the check. Try again.");
       V.mine = mine;
@@ -109,24 +130,41 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
 
   function banner(c) {
     const v = verdict(c);
-    if (v.state === "ok") return note("ok", "The vault holds everything it owes.", v.more.some((x) => x > 0n) ? `It holds ${both(v.more)} more than that. Anybody can send money to it.` : "To the last unit.");
+    if (v.state === "ok") return note("ok", "The vault holds everything it owes.", v.more.some((x) => x > 0n) ? `It holds ${both(v.more, c)} more than that. Anybody can send money to it.` : "To the last unit.");
     if (v.why === "count") return note("bad", "The published batches do not lead to what the vault has.", "So nobody can say from them what the vault owes. Do not pay anything in until this is explained. ", h("span", { class: "small" }, c.why));
-    if (v.why === "money") return note("bad", "The vault holds less than it owes.", `${both(v.missing)} missing. Do not pay anything in until this is explained.`);
-    if (v.why === "short") return note("bad", "Some accounts lost more than they had.", `The insurance fund is too small to make up for it: ${both(v.missing)} short.`);
+    if (v.why === "money") return note("bad", "The vault holds less than it owes.", `${both(v.missing, c)} missing. Do not pay anything in until this is explained.`);
+    if (v.why === "short") return note("bad", "Some accounts lost more than they had.", `The insurance fund is too small to make up for it: ${both(v.missing, c)} short.`);
     if (v.why === "batches") return note("info", "Still counting.", `The server has read ${c.read} of ${c.batch} batches. The answer comes when it has read them all.`);
     if (v.why === "events") return note("info", "Still counting.", "The server is reading older blocks, to find payments that the vault keeps for their owners.");
     if (v.why === "frozen") return note("warn", "The vault is frozen.", "Accounts are paid out one by one now. This page does not follow those payments, so it does not compare the sums.");
-    if (v.why === "holds") return note("info", "Only part of it can be compared.", `This server was not told where the ${sym(1)} contract is.`);
+    if (v.why === "holds") return note("info", "Only part of it can be compared.", `This server was not told where the ${c.holds[1] === null ? sym(1) : sym(1 + c.coins.find((x) => x.holds === null).market)} contract is.`);
     return note("warn", "This server cannot say what the vault owes.", h("span", { class: "small" }, c.why));
   }
 
   function holdsCard(c) {
-    const tile = (a) => h("div", { class: "bal" }, h("div", { class: "sym" }, sym(a)), h("div", { class: "amt", id: `holds-${a}` }, c.holds[a] === null ? "–" : amt(c.holds[a], a)));
+    const tile = (a, v) => h("div", { class: "bal" }, h("div", { class: "sym" }, sym(a)), h("div", { class: "amt", id: `holds-${a}` }, v === null ? "–" : amt(v, a)));
     return h("div", { class: "card", id: "checkHolds" }, h("h2", {}, "1. What the vault holds"),
-      h("div", { class: "balances" }, tile(0), tile(1)),
+      h("div", { class: "balances" }, tile(0, c.holds[0]), tile(1, c.holds[1]), (c.coins || []).map((x) => tile(1 + x.market, coinTotals(x).holds))),
       h("dl", { class: "kv longs mt" }, h("dt", {}, "Read at block"), h("dd", {}, `${c.height}, ${fmt.when(c.time)}`), h("dt", {}, "Vault"), long(c.vault)),
       limits(["The money that lay in the vault's contract at the block above.", "Everybody can read these numbers on the chain, not only this server."],
         ["Whether it is enough. That is part 2.", `What a ${sym(1)} is worth, or whether the company behind it pays for it or freezes it.`, "Money outside the vault, such as the SAFU fund. It is not counted here."]));
+  }
+
+  // coinBooks are the same rows for the other coins, two of them side by side.
+  function coinBooks(c) {
+    const other = c.coins.filter((x) => x.counted !== undefined && x.counted !== "" && x.counted !== x.customers);
+    const pairs = c.coins.flatMap((_, i) => (i % 2 ? [] : [c.coins.slice(i, i + 2)]));
+    const table = (list) => {
+      const t = list.map(coinTotals), num = (v, a, strong) => h("td", { class: "num" }, v === null ? "–" : h(strong ? "b" : "span", { class: v < 0n ? "loss" : "" }, `${v < 0n ? "−" : ""}${amt(v < 0n ? -v : v, a)}`));
+      const row = (name, of, strong) => h("tr", {}, h("td", {}, strong ? h("b", {}, name) : name), list.map((x, i) => num(of(x, t[i]), 1 + x.market, strong)));
+      return h("table", { class: "coin-books" }, h("tr", {}, h("th", {}, "Owed to"), list.map((x) => h("th", { class: "num" }, sym(1 + x.market)))),
+        row("Customers", (x) => big(x.customers)),
+        list.some((x) => big(x.deposits)) ? row("Deposits waiting for a batch", (x) => big(x.deposits)) : null,
+        list.some((x) => big(x.kept)) ? row("Payments kept for their owners", (x) => big(x.kept)) : null,
+        row("Owed in all", (_, y) => y.owed, true), row("Held", (_, y) => y.holds), row("Held beyond what is owed", (_, y) => y.left));
+    };
+    return h("div", { id: "coinBooks" }, pairs.map((l) => h("div", { class: "table-wrap mt" }, table(l))),
+      other.map((x) => h("div", { class: "note warn mt" }, `The vault's contract keeps its own running total of the ${sym(1 + x.market)} in all accounts, and it is another one: ${amt(x.counted, 1 + x.market)}.`)));
   }
 
   function owesCard(c) {
@@ -149,7 +187,7 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
         h("tr", {}, h("td", {}, "Held"), t.map((x, a) => h("td", { class: "num" }, x.holds === null ? "–" : amt(x.holds, a)))),
         h("tr", { id: "left" }, h("td", {}, "Held beyond what is owed"), t.map((x, a) => h("td", { class: "num" }, left(x, a)))))),
       !c.counted ? null : agrees ? h("p", { class: "hint", id: "counted" }, "The vault's contract keeps its own running total of what all accounts own. It is the same.") :
-        h("div", { class: "note warn mt", id: "counted" }, `The vault's contract keeps its own running total of what all accounts own, and it is another one: ${amt(c.counted[0], 0)} ${sym(0)} and ${amt(c.counted[1], 1)} ${sym(1)}.`)];
+        h("div", { class: "note warn mt", id: "counted" }, `The vault's contract keeps its own running total of what all accounts own, and it is another one: ${amt(c.counted[0], 0)} ${sym(0)} and ${amt(c.counted[1], 1)} ${sym(1)}.`), c.coins?.length ? coinBooks(c) : null];
     };
     return h("div", { class: "card", id: "checkOwes" }, h("h2", {}, "2. What it owes in all"),
       b ? body() : h("div", { class: "empty" }, "Not known right now."),
@@ -175,7 +213,8 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
     const m = own();
     const button = h("button", { class: "btn", type: "button", id: "checkMine", disabled: V.busy ? true : null, onclick: checkMine }, V.busy ? "Checking…" : m ? "Check again" : "Check my balance");
     const slots = (p) => p.slots.filter((s) => s.market !== "0" && s.pos !== "0").map((s) => {
-      const f = S.cfg.futures.find((x) => String(x.id) === s.market), n = BigInt(s.pos), size = n < 0n ? -n : n;
+      if (isCoin(S.cfg, Number(s.market))) return [h("dt", {}, sym(1 + Number(s.market))), h("dd", {}, S.veil(amt(s.pos, 1 + Number(s.market))))];
+      const f = (S.cfg.futures || []).find((x) => String(x.id) === s.market), n = BigInt(s.pos), size = n < 0n ? -n : n;
       return [h("dt", {}, f ? `${f.symbol} futures` : `Market ${s.market}`), h("dd", {}, n < 0n ? "short" : "long", " ", S.veil(f ? contracts(f).amt(size) : size.toString()))];
     });
     const result = () => {
@@ -187,6 +226,7 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
         m.state === "ok" ? h("div", { class: "note ok mb" }, h("div", {}, h("b", {}, "Your balance is in the vault's record."), " ", `Your browser came to the same root as the vault has after batch #${p.batch}.`)) :
           h("div", { class: "note bad mb" }, h("div", { "data-both": "" }, h("b", {}, "This does not lead to the vault's root."), " ", "The balance the server gave for you is not the one the vault has. Ask the exchange, and do not pay anything in until this is explained.")),
         h("dl", { class: "kv longs" }, h("dt", {}, "Account"), h("dd", {}, `#${p.index}`), [0, 1].map((a) => [h("dt", {}, sym(a)), h("dd", {}, S.veil(amt([p.base, p.quote][a], a)))]), slots(p),
+          (p.pockets || []).map((q) => [h("dt", {}, "Isolated margin"), h("dd", { "data-pocket": "" }, S.veil(amt(q.quote, 1)), " ", sym(1)), slots(q)]),
           h("dt", {}, "Your browser's root"), long(m.root), h("dt", {}, "The vault's root"), long(p.root)),
         h("p", { class: "hint" }, "Compare the amounts with your ", h("a", { href: "#/wallet" }, "Wallet"), ". What you did after this batch is not in them, nor the profit or loss that an open position has made since it was last counted."));
     };
@@ -210,6 +250,8 @@ export function checkPage({ h, S, api, draw, toast, coins, live, contracts }) {
         line(`The vault's ${sym(0)}, in its smallest unit:`, `curl "${NODE}/balance?addr=${c.vault}"`, c.holds[0]),
         c.token ? line(`The vault's ${sym(1)}, in its smallest unit:`, `curl "${NODE}/storage?addr=${c.token}&key=${c.tokenKey}"`, c.holds[1]) : null,
         c.token ? h("p", { class: "hint" }, `For this one you still rely on this page: it names the ${sym(1)} contract and the place in it where the vault's balance stands.`) : null,
+        (c.coins || []).filter((x) => x.tokenKey).map((x) => [line(`The vault's ${sym(1 + x.market)}, in its smallest unit:`, `curl "${NODE}/storage?addr=${x.token}&key=${x.tokenKey}"`, x.holds),
+          h("p", { class: "hint" }, `For this one you still rely on this page: it names the ${sym(1 + x.market)} contract and the place in it where the vault's balance stands.`)]),
         mine ? line(`The vault's root. Your browser worked out this number in part 4, for batch #${mine.p.batch}. If the vault has a newer batch, check again there first:`, rootOf, decimal(mine.root)) :
           line("The vault's root, as this server gives it. After part 4, the number that your own browser worked out stands here:", rootOf, decimal(c.root)),
         line("All accounts again, from the batches in the chain alone. The program bnescape belongs to the exchange's source code. At the end it says whether the vault's root matches. PARAMS.json stands for the file with the network's settings:", `bnescape rebuild --params PARAMS.json --node ${NODE} --vault ${c.vault} --from ${c.from || 1}`),

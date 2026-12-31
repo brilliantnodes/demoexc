@@ -23,10 +23,10 @@ export function owed(open, index) {
   return BigInt(open.paid || 0) + (open.at ? BigInt(open.pos) * (BigInt(index) - BigInt(open.index || 0)) : 0n);
 }
 
-// paidInAll is the funding of all positions there were and are. index(market) is null if it is not known.
+// paidInAll is the funding of all positions there were and are, isolated ones too. index(market) is null if it is not known.
 export function paidInAll(pnl, index) {
   let t = BigInt(pnl?.paid || 0);
-  for (const [m, o] of Object.entries(pnl?.open || {})) {
+  for (const [m, o] of [pnl?.open, ...Object.values(pnl?.pockets || {})].flatMap((x) => Object.entries(x || {}))) {
     const now = index(Number(m));
     if (o.at && now !== null) t += BigInt(o.pos) * (BigInt(now) - BigInt(o.index || 0));
   }

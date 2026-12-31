@@ -1,6 +1,7 @@
 // The line above the chart (which market, open interest, funding) and the list of all markets with its search,
 // favourites and price alerts. Everything it shows is public.
 import { change, short } from "./chart.js";
+import { isCoin } from "./coins.js";
 import { fundingDialog, hourly, rate, who, yearly } from "./funding.js";
 import { daysPath, dayWords } from "./settings.js";
 import { stepper } from "./stepper.js";
@@ -24,17 +25,18 @@ export function order(rows, by, down) {
   });
 }
 
-// marketInfo is built out of what app.js hands it: unitOf(market) says how a market's prices read (0 is the
-// coin), futures is futures.js, and pick(market) goes to one.
+// marketInfo is built out of what app.js hands it: unitOf(market) says how a market's prices read (0 is ZCD),
+// futures is futures.js, and pick(market) goes to one.
 export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pick, prefs, alerts, phone }) {
   const I = { days: [], words: dayWords(), funding: [], at: 0, tab: "all", text: "", by: "volume", down: true, open: false };
   const showFunding = fundingDialog({ h, api, modal, toast });
-  const list = () => S.cfg.futures || [];
+  const list = () => S.cfg.futures || [], coins = () => S.cfg.coins || [];
+  const spot = (m) => !m || isCoin(S.cfg, m);
   const line = (m) => futures.marketsNow()?.find((x) => x.id === m) || null;
   const dayOf = (m) => I.days.find((d) => d.market === m) || null;
   const fundOf = (m) => I.funding.find((f) => f.market === m) || null;
   const book = () => alerts.book(S.cfg.vault);
-  // price is the one that counts: what the price signers say for futures, the last trade for the coin.
+  // price is the one that counts: what the price signers say, and the last trade for ZCD, whose price nobody signs.
   const price = (m) => (m ? line(m)?.mark : dayOf(m)?.last) || null;
   const dollars = (units) => { const v = Number(units) / 1e6; return v >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e4 ? `${(v / 1e3).toFixed(1)}K` : tusd(units, 0).replace(/\..*$/, ""); };
 
@@ -55,13 +57,13 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
     if (I.open) fillList();
   }
 
-  const name = (m) => (m ? `${unitOf(m).sym} futures` : `${S.cfg.assets.base.symbol} / ${S.cfg.assets.quote.symbol}`);
+  const name = (m) => (spot(m) ? `${unitOf(m).sym} / ${S.cfg.assets.quote.symbol}` : `${unitOf(m).sym} futures`);
 
   function rows() {
     const stars = prefs.get().stars || [];
-    return [0, ...list().map((m) => m.id)].map((m) => {
-      const d = dayOf(m), p = price(m), l = line(m), r = m ? rate(fundOf(m)) : null;
-      return { id: m, name: name(m), words: `${name(m)} ${unitOf(m).sym} ${m ? "perp perpetual" : "spot coin"}`.toLowerCase(), spot: !m, star: stars.includes(m), price: p,
+    return [0, ...coins().map((m) => m.id), ...list().map((m) => m.id)].map((m) => {
+      const d = dayOf(m), p = price(m), l = spot(m) ? null : line(m), r = l ? rate(fundOf(m)) : null;
+      return { id: m, name: name(m), words: `${name(m)} ${unitOf(m).sym} ${spot(m) ? "spot coin" : "perp perpetual"}`.toLowerCase(), spot: spot(m), star: stars.includes(m), price: p,
         move: d?.trades && d.open ? (d.last - d.open) / d.open : null, day: d,
         volume: d ? d.qty * d.last : 0, oi: l ? l.oi * l.mark : null, funding: r };
     });
@@ -96,7 +98,7 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
   function open() {
     let search;
     I.text = "";
-    const tabs = h("div", { class: "seg many", role: "group", "aria-label": "Which markets" }, TABS.filter(([t]) => list().length || t === "all" || t === "stars").map(([t, label]) => h("button", { type: "button", class: I.tab === t ? "on" : "", "aria-pressed": String(I.tab === t),
+    const tabs = h("div", { class: "seg many", role: "group", "aria-label": "Which markets" }, TABS.filter(([t]) => list().length || (t === "spot" && coins().length) || t === "all" || t === "stars").map(([t, label]) => h("button", { type: "button", class: I.tab === t ? "on" : "", "aria-pressed": String(I.tab === t),
       onclick: (e) => { I.tab = t; for (const b of tabs.children) { b.classList.toggle("on", b === e.currentTarget); b.setAttribute("aria-pressed", String(b === e.currentTarget)); } fillList(); } }, label)));
     box = modal(h("div", { class: "card-head" }, h("h2", {}, "Markets"), h("button", { class: "btn btn-ghost", type: "button", onclick: () => { I.open = false; box.close(); } }, "Close")),
       h("div", { class: "input" }, search = h("input", { type: "search", placeholder: "Search", "aria-label": "Search markets", autocomplete: "off", oninput: () => { I.text = search.value; fillList(); },
@@ -158,13 +160,14 @@ export function marketInfo({ h, S, api, modal, toast, tusd, unitOf, futures, pic
 
   // bar is the line above the chart.
   function bar(m, ...tools) {
-    const l = line(m), f = m ? fundOf(m) : null, r = rate(f), many = book().list().filter((a) => a.market === m).length;
+    const fut = !spot(m), l = line(m), f = fut ? fundOf(m) : null, r = rate(f), many = book().list().filter((a) => a.market === m).length;
     const fact = (label, ...v) => h("div", { class: "fact" }, h("span", { class: "muted small" }, label), h("b", {}, ...v));
     return h("div", { class: "market-bar mt", id: "marketBar" },
-      h("button", { type: "button", class: "btn btn-ghost market-pick", "data-sym": m ? unitOf(m).sym : S.cfg.assets.base.symbol, "aria-haspopup": "dialog", onclick: open }, name(m), h("span", { "aria-hidden": "true" }, "▾")),
-      m && l ? fact("Open interest", `${dollars(l.oi * l.mark)} tUSD`, h("span", { class: "muted small" }, ` ${short(unitOf(m).amt(l.oi))} ${unitOf(m).sym}`)) : null,
-      m ? fact("Funding, 1 h", hourly(r), r === null ? "" : h("span", { class: "muted small" }, ` ${who(r)}, ${yearly(r)} a year`)) : null,
-      m ? h("button", { class: "btn-link small", type: "button", onclick: () => showFunding(list().find((x) => x.id === m), fundOf(m)) }, "Funding history") : null,
+      h("button", { type: "button", class: "btn btn-ghost market-pick", "data-sym": unitOf(m).sym, "aria-haspopup": "dialog", onclick: open }, name(m), h("span", { "aria-hidden": "true" }, "▾")),
+      m && !fut && l ? fact("Price now", `${unitOf(m).price(l.mark)} tUSD`) : null,
+      fut && l ? fact("Open interest", `${dollars(l.oi * l.mark)} tUSD`, h("span", { class: "muted small" }, ` ${short(unitOf(m).amt(l.oi))} ${unitOf(m).sym}`)) : null,
+      fut ? fact("Funding, 1 h", hourly(r), r === null ? "" : h("span", { class: "muted small" }, ` ${who(r)}, ${yearly(r)} a year`)) : null,
+      fut ? h("button", { class: "btn-link small", type: "button", onclick: () => showFunding(list().find((x) => x.id === m), fundOf(m)) }, "Funding history") : null,
       h("button", { class: "btn-link small", type: "button", onclick: () => askAlert(m) }, many ? `Price alerts (${many})` : "Price alert"), tools);
   }
 

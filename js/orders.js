@@ -67,7 +67,7 @@ export function describe(o, amt, sym = "ZCD") {
   else if (byDate(o)) result = now ? `${part}, then its date came` : "Its date came, nothing traded";
   else if (state === "ended") {
     result = now ? part : "Removed, nothing traded";
-    notes.push(`${now ? "The rest" : "It"} was removed from the book: ${words(reason, o)}.`);
+    notes.push(`${now ? "The rest" : "It"} was removed from the book: ${words(reason, o, sym)}.`);
   } else {
     result = now ? part : "No longer in the book";
     notes.push("The operator has no record of this order any more. Your balances show what traded.");

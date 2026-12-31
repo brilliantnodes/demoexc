@@ -54,7 +54,7 @@ export function describe(o, amt, sym = "ZCD") {
   const changed = o.told !== undefined && !same(o.told, o.fills);
   let result = !o.rested ? "Dropped" : o.trig ? "Waits for its price" : "In the book";
   if (o.voided) result = "Voided";
-  else if (!o.ok) result = `Refused: ${words(o.reason, o)}`;
+  else if (!o.ok) result = `Refused: ${words(o.reason, o, sym)}`;
   else if (o.cancelled) result = "Cancelled";
   else if (o.cancelUndone) result = "Cancel undone";
   else if (now && now >= o.qty) result = "Filled";
@@ -64,7 +64,7 @@ export function describe(o, amt, sym = "ZCD") {
   let note = "";
   if (o.voided) {
     // The operator adds, for programs, that the order's number stays used (Receipt.Kept).
-    const why = words((o.why || "").split("; kept without fills")[0], o);
+    const why = words((o.why || "").split("; kept without fills")[0], o, sym);
     note = `The operator undid this order before it settled${why ? ` (${why})` : ""}.` +
       (before ? ` The ${amt(before)} ${sym} shown as filled before did not trade.` : "") + " Place a new order if you still want it.";
   } else if (changed && now === before) {

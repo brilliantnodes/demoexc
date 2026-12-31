@@ -9,15 +9,15 @@ const out = (p) => (p.pos > 0 ? 0 : 1); // the side that closes it
 const word = (p) => (p.pos > 0 ? "long" : "short");
 
 // closing builds the three out of what futures.js hands it. `now()` is the account's positions,
-// `state()` its margin account and quotes, `done()` reads everything again and draws.
+// `state(p)` the margin account p is in and the quotes, `done()` reads everything again and draws.
 export function closing({ h, api, sure, modal, toast, placeOrder, market, now, state, done, fee, den }) {
   const bookOf = (id) => api(`api/op/v1/book/${id}`);
   const nobody = (side) => new Error(`No one is ${side === 1 ? "selling" : "buying"} right now. Try again in a moment.`);
-  const still = (p) => { const x = now().find((y) => y.market === p.market); return x && x.pos > 0 === p.pos > 0 ? x : null; };
+  const still = (p) => { const x = now().find((y) => y.market === p.market && (y.pocket || 0) === (p.pocket || 0)); return x && x.pos > 0 === p.pos > 0 ? x : null; };
 
   // atOnce closes `qty` of p in the book as it is now.
   async function atOnce(p, qty, limit) {
-    return placeOrder({ side: out(p), limit, qty, rest: false, market: true, fut: p.market, reduce: true });
+    return placeOrder({ side: out(p), limit, qty, rest: false, market: true, fut: p.market, pocket: p.pocket, reduce: true });
   }
 
   function close(p) {
@@ -58,7 +58,7 @@ export function closing({ h, api, sure, modal, toast, placeOrder, market, now, s
         const x = still(p);
         if (!x) throw new Error("This position is no longer open.");
         const n = o.qty === all || o.qty > size(x) ? size(x) : o.qty; // all of it, also if it changed meanwhile
-        toast(type === "market" ? await atOnce(p, n, o.limit) : await placeOrder({ side, limit: o.limit, qty: n, rest: true, fut: p.market, reduce: true }), "ok");
+        toast(type === "market" ? await atOnce(p, n, o.limit) : await placeOrder({ side, limit: o.limit, qty: n, rest: true, fut: p.market, pocket: p.pocket, reduce: true }), "ok");
         await done();
       } catch (e) { toast(e.message, "bad"); }
     };
@@ -73,7 +73,7 @@ export function closing({ h, api, sure, modal, toast, placeOrder, market, now, s
       h("div", { class: "seg", role: "tablist" }, tab("market", "At the market price"), tab("limit", "At my price")),
       priceField = h("label", { class: "field", hidden: true }, h("span", {}, `Price per ${u.sym}`),
         h("div", { class: "input" }, price = h("input", { inputmode: "decimal", placeholder: "0", oninput: read }), h("span", { class: "unit" }, "tUSD"),
-          stepper(h, price, "Price", "tUSD", () => ({ ...u.priceSteps(), start: plain(u.price(state().quotes.get(p.market).mark)) })))),
+          stepper(h, price, "Price", "tUSD", () => ({ ...u.priceSteps(), start: plain(u.price(state(p).quotes.get(p.market).mark)) })))),
       h("label", { class: "field" }, h("span", {}, `How much of your ${u.amt(all)} ${u.sym}`),
         h("div", { class: "input" }, amount = h("input", { inputmode: "decimal", value: plain(u.amt(all)), oninput: read }), h("span", { class: "unit" }, u.sym), stepper(h, amount, "Amount", u.sym, u.amtSteps))),
       bar.el, says = h("div", {}), err = h("div", { class: "err" }),
@@ -89,7 +89,7 @@ export function closing({ h, api, sure, modal, toast, placeOrder, market, now, s
     try {
       const o = marketOrder(await bookOf(p.market), side, qty);
       if (!o) throw nobody(side);
-      const { acct, quotes } = state();
+      const { acct, quotes } = state(p);
       const at = (q) => ({ market: p.market, side, qty: q, price: o.limit, fee: fee(), den: den() });
       if (!fits(acct, quotes, at(qty))) {
         const most = mostLots(size(p), (q) => fits(acct, quotes, at(size(p) + q)));
@@ -102,7 +102,7 @@ export function closing({ h, api, sure, modal, toast, placeOrder, market, now, s
       if (!ok) return;
       const x = still(p);
       if (!x || size(x) !== size(p)) throw new Error("Your position has changed meanwhile. Look at it and try again.");
-      toast(await placeOrder({ side, limit: o.limit, qty, rest: false, market: true, fut: p.market }), "ok");
+      toast(await placeOrder({ side, limit: o.limit, qty, rest: false, market: true, fut: p.market, pocket: p.pocket }), "ok");
       await done();
     } catch (e) { toast(e.message, "bad"); }
   }

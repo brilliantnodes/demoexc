@@ -2,18 +2,25 @@
 // not know is shown as it came.
 export const KNOWN = [
   [/^no (resting|waiting) order /, "it is no longer in the book: it has traded or was cancelled"],
-  [/^account \d+ cannot cover its resting (buy|sell) orders/, (m) => `you do not have enough ${m[1] === "buy" ? "tUSD" : "ZCD"} for it, counting your other ${m[1]} orders in the book`],
+  [/^account \d+ cannot cover its resting (buy|sell) orders/, (m, coin) => `you do not have enough ${m[1] === "buy" ? "tUSD" : coin} for it, counting your other ${m[1]} orders in the book`],
   [/^account \d+ cannot cover its resting futures orders/, "you do not have enough free tUSD for it, counting your open positions and your other orders in the book"],
   [/^market \d+: open interest may not grow/, "the exchange takes no larger positions in this market right now; you can still make yours smaller"],
   [/^market \d+ does not trade/, "this market is closed"],
-  [/^account \d+ short$/, (m, coin) => `you do not have enough ${coin} for it`],
-  [/^its account short$/, (m, coin) => `when someone took it, your account did not have enough ${coin} to pay for it. Nothing was charged for it`],
+  [/^account \d+ short( of coin \d+)?$/, (m, coin) => `you do not have enough ${coin} for it`],
+  [/^its account short( of coin \d+)?$/, (m, coin) => `when someone took it, your account did not have enough ${coin} to pay for it. Nothing was charged for it`],
   [/^(account \d+|its account) below initial margin$/, "your margin is too small for it"],
   [/^(account \d+|its account) below initial margin, and the trade does not improve it$/, "your margin is too small for it. A trade that makes a position smaller goes through if its price does not cost you too much"],
   [/^(account \d+|its account) is being liquidated: /, "your account is being liquidated, so your own orders cannot trade at the moment"],
   [/^withdraw \d+: below initial margin$/, "your open positions need the money as margin"],
   [/^withdraw \d+: short /, "your account did not have enough money for it"],
   [/^(account \d+|its account) is locked: it may only reduce positions$/, "your account is locked, so it can only make positions smaller"],
+  [/^(account \d+|its account) is locked: it may not trade coins$/, "your account is locked, so it cannot buy or sell coins"],
+  [/no free position slot for (market|coin) \d+/, "your account has room for four things at a time, coins and futures positions counted together. Close a position or take a coin out first, or use isolated margin"],
+  [/^market \d+ has no price that a trigger could wait for$/, "there is no signed price for it to wait for right now"],
+  [/^account \d+ can move (\d+) of its \d+ dollar units/, (m) => `only ${m[1] / 1e6} tUSD can be moved right now, because the rest is needed as margin`],
+  [/^the move is too small: the least is (\d+)/, (m) => `it is too small: move at least ${m[1] / 1e6} tUSD, or all there is`],
+  [/^account \d+ (has \d+ moves in this batch|has a withdrawal in this batch: send the move|cannot make this move in the present batch)/, "the exchange is still working on your last request; try again in a few seconds"],
+  [/^account \d+ has no pocket \d+/, "there is no money for this isolated position yet"],
   [/^(account \d+|its account) is exiting$|^account exits$/, "you asked for your exit, so your account is being closed and paid out"],
   [/^account \d+ is not in the account tree yet$/, "your registration is not in a batch yet; try again in a moment"],
   [/^nonce \d+, the account's next is \d+$/, "another order of yours went first; send it again"],
@@ -22,6 +29,7 @@ export const KNOWN = [
   [/^this account cannot trade at the moment$/, "your account cannot trade at the moment. You can still cancel orders and ask for a withdrawal"],
   [/^the order is worth \d+, the least is (\d+)$/, (m) => `it is too small: an order is worth at least ${m[1] / 1e6} tUSD. An order that makes a position smaller can be of any size`],
   [/^the withdrawal is too small: the least is (\d+) of the dollar or (\d+) of the coin/, (m) => `it is too small: take out at least ${m[1] / 1e6} tUSD or ${m[2] / 1e8} ZCD, or all you have of one`],
+  [/^the withdrawal is worth \d+ of the dollar, the least is (\d+), or all there is of the coin$/, (m) => `it is too small: take out coins worth at least ${m[1] / 1e6} tUSD, or all you have`],
   [/^too many orders: account \d+ can send (\S+) a second$/, "you are sending orders too fast; wait a few seconds and send it again"],
   [/^\d+ batches wait to be settled; /, "the exchange is very busy; try again in a minute"],
   [/^account \d+ can close \d+ contracts of market \d+ this way/, "it is for more than your open position. Your position may have changed: look at it and try again"],
@@ -41,9 +49,9 @@ export const KNOWN = [
   [/^no batch is open \(/, "the exchange is getting its next prices; try again in a moment"],
 ];
 
-// `o` is the order it is about, if there is one: its side says which coin was missing.
-export function words(reason, o) {
-  const coin = !o ? "money" : o.side === 1 || o.fut ? "tUSD" : "ZCD";
+// `o` is the order it is about, if there is one: its side says which coin was missing. `sym` is the coin it is in.
+export function words(reason, o, sym = "ZCD") {
+  const coin = !o ? "money" : o.side === 1 || o.fut ? "tUSD" : sym;
   for (const [re, say] of KNOWN) {
     const m = re.exec(reason || "");
     if (m) return typeof say === "string" ? say : say(m, coin);

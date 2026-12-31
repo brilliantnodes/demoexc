@@ -1,5 +1,6 @@
 // The wallet page's second half: open positions, profit and loss, the account's trades, and the file with all of it
 // for a chosen period.
+import { assetsOf } from "./coins.js";
 import * as fmt from "./format.js";
 import { paidInAll } from "./funding.js";
 import { movements } from "./holdings.js";
@@ -10,7 +11,8 @@ const SHOWN = 10;       // trades before "Show more"
 const MOST = 500_000;   // trades in one file: Excel takes a million rows
 const FOREVER = 2 ** 50;
 
-// walletGains builds the cards out of what app.js hands it. `price()` is the middle of the ZCD book, or null.
+// walletGains builds the cards out of what app.js hands it. `price(market)` is what a lot of a coin counts as now (0: ZCD),
+// or null.
 export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw, currency }) {
   const today = new Date();
   const V = { rows: SHOWN, what: "both", to: dateText(today), from: dateText(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30)), busy: false };
@@ -20,7 +22,8 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
   const tone = (v) => (v < 0n ? "loss" : v > 0n ? "gain" : "");
   const key = () => `x=${S.box.x}&y=${S.box.y}`;
   const markets = () => S.cfg.futures || [];
-  const words = (t) => trade(t, S.cfg.assets, markets());
+  const coins = () => S.cfg.coins || [];
+  const words = (t) => trade(t, S.cfg.assets, markets(), coins());
 
   async function refresh() {
     if (!S.box || !S.account?.found) return;
@@ -29,11 +32,11 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
   }
   const pnl = () => (S.pnl?.index === S.account?.index ? S.pnl : null);
 
-  // bought is the ZCD bought here: what it cost and what it is worth now, null without any or without a price.
-  function bought() {
-    const b = pnl()?.bought, p = price();
+  // bought is the ZCD (or another coin) bought here: what it cost and what it is worth now, null without any.
+  function bought(market = 0) {
+    const b = market ? pnl()?.coins?.[market] : pnl()?.bought, p = price(market);
     if (!b?.pos) return null;
-    const row = words({ market: 0, buy: true, qty: b.pos, quote: b.cost, fee: b.fee });
+    const row = words({ market, buy: true, qty: b.pos, quote: b.cost, fee: b.fee });
     return { ...row, gain: p === null ? null : p * BigInt(b.pos) - row.value };
   }
 
@@ -42,16 +45,18 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
     const open = (futures.positionsNow() || []).filter((x) => x.entry).reduce((t, x) => t + BigInt(x.pnl), 0n);
     const index = (m) => futures.marketsNow()?.find((x) => x.id === m)?.fund ?? null;
     const funding = p ? -paidInAll(p, index) : null; // above 0: received
-    const b = bought(), zcd = S.cfg.assets.base.symbol;
+    const b = bought(), zcd = S.cfg.assets.base.symbol, more = coins().map((c) => [c, bought(c.id)]).filter(([, x]) => x);
+    const held = (x, sym) => `${S.veil(fmt.fromUnits(x.qty, x.dec))} ${sym}, bought at ${tusd(x.price)} on average`;
     const tile = (id, label, v, sub) => h("div", { class: "tile", id }, h("div", { class: "label" }, label), h("div", { class: `value ${v === null ? "" : tone(v)}` }, v === null ? "–" : signed(v)), about(v) ? h("div", { class: "sub also", translate: "no" }, about(v)) : null, h("div", { class: "sub" }, sub));
     return h("div", { class: "card mt", id: "gains" }, h("h2", {}, "Profit and loss"),
       h("div", { class: "grid tiles" },
-        tile("gain-all", "All together", p ? open + BigInt(p.gain) + (b?.gain ?? 0n) + funding : null, "open and closed"),
+        tile("gain-all", "All together", p ? open + BigInt(p.gain) + (b?.gain ?? 0n) + more.reduce((t, [, x]) => t + (x.gain ?? 0n), 0n) + funding : null, "open and closed"),
         markets().length ? tile("gain-open", "Open positions", open, "futures, at the price now") : null,
         tile("gain-closed", "Closed trades", p ? BigInt(p.gain) : null, "after fees"),
         markets().length ? tile("gain-funding", "Funding", funding, "of all your futures positions") : null,
-        tile("gain-coins", `${zcd} bought here`, b ? b.gain : p ? 0n : null, b ? `${S.veil(fmt.fromUnits(b.qty, b.dec))} ${zcd}, bought at ${tusd(b.price)} on average` : "none held now")),
-      h("p", { class: "hint" }, `${zcd} that you deposited has no purchase price here, so it counts only in your total worth. What is still open does not include the fee you paid to open it; that comes off when it closes.`,
+        tile("gain-coins", `${zcd} bought here`, b ? b.gain : p ? 0n : null, b ? held(b, zcd) : "none held now"),
+        more.map(([c, x]) => tile(`gain-coin-${c.id}`, `${c.symbol} bought here`, x.gain, held(x, c.symbol)))),
+      h("p", { class: "hint" }, coins().length ? "Coins that you deposited have no purchase price here, so they count only in your total worth. What is still open does not include the fee you paid to open it; that comes off when it closes." : `${zcd} that you deposited has no purchase price here, so it counts only in your total worth. What is still open does not include the fee you paid to open it; that comes off when it closes.`,
         markets().length ? " Funding is what longs and shorts pay each other; above zero you received it." : "",
         p?.since ? ` Trades are counted from ${fmt.when(p.since)}.` : ""));
   }
@@ -63,7 +68,7 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
         h("tr", {}, h("th", {}, "Time"), h("th", {}, "What"), ["Amount", "Price", "Fee (tUSD)", "Gain or loss"].map((t) => h("th", { class: "num" }, t))),
         list.slice(0, V.rows).map((t) => h("tr", {},
           h("td", { class: "small" }, fmt.when(t.at)),
-          h("td", {}, h("span", { class: `tag ${t.buy ? "buy" : "sell"}` }, t.side), ` ${t.market}`, t.kind === "Your order" ? null : h("div", { class: "muted small" }, t.kind)),
+          h("td", {}, h("span", { class: `tag ${t.buy ? "buy" : "sell"}` }, t.side), ` ${t.market}`, t.kind === "Your order" ? null : h("div", { class: "muted small" }, t.kind), t.isolated ? h("div", { class: "muted small" }, "Isolated") : null),
           h("td", { class: "num" }, `${S.veil(fmt.fromUnits(t.qty, t.dec))} ${t.sym}`), h("td", { class: "num" }, tusd(t.price)), h("td", { class: "num" }, S.veil(tusd(t.fee))),
           h("td", { class: `num ${t.gain === null ? "" : tone(t.gain)}` }, t.gain === null ? "–" : signed(t.gain)))))) :
         h("div", { class: "empty" }, "Your trades show here once their batch is settled."),
@@ -106,7 +111,7 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
         const rows = movements(m.moves, sent()).filter((r) => r.at >= when.from && r.at <= when.to).reverse();
         const notes = m.complete ? [] : ["The exchange is still reading older blocks, so this list may not be complete. Download it again later."];
         if (m.cut) notes.push("There are older deposits and withdrawals than this list goes back.");
-        sheets.push(movesSheet(rows, S.cfg.assets, [...about, ...notes], fmt.when));
+        sheets.push(movesSheet(rows, assetsOf(S.cfg), [...about, ...notes], fmt.when));
       }
       const url = URL.createObjectURL(new Blob([workbook(sheets)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
       const a = h("a", { href: url, download: `zycord-demo-${V.from}-to-${V.to}.xlsx` });

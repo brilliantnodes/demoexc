@@ -11,7 +11,9 @@ import { applyStates, describe, waiting as waitingOrders } from "./orders.js";
 import { advanced as advancedOrders } from "./advanced.js";
 import { runner } from "./runner.js";
 import { TRAIL } from "./programs.js";
+import { across, assetsOf, isCoin, lotsIn, marketOf, named } from "./coins.js";
 import { adopt, ask as askWaiting, keep } from "./elsewhere.js";
+import { mainOf, placeOf, send as sendMove } from "./isolated.js";
 import { covers, left, marketOrder, needs, replacement, worse } from "./ticket.js";
 import { ownInTheWay } from "./ownorder.js";
 import { AMOUNT_STEP, stepper } from "./stepper.js";
@@ -32,7 +34,7 @@ import { dollarBridge } from "./bridge.js";
 import { checkPage } from "./checkpage.js";
 import { passkeyWallet } from "./passkeywallet.js";
 import { requests } from "./requests.js";
-import { ask as askNotices, BELOW, FINE, look, RISK, WARN, words as warningWords } from "./warnings.js";
+import { ask as askNotices, BELOW, FINE, look, RISK, RISK_ALONE, WARN, words as warningWords } from "./warnings.js";
 import { alerts as makeAlerts } from "./alerts.js";
 import { phoneAlerts } from "./phonealerts.js";
 import { settings } from "./settings.js";
@@ -54,6 +56,7 @@ import { walletPage } from "./walletpage.js";
 import { referralsPart } from "./referrals.js";
 import { rewardsPage } from "./rewards.js";
 import { subAccounts } from "./subaccounts.js";
+import { triggerOrder } from "./trigger.js";
 import { applyWithdrawals, describe as describeWithdrawal, isFinal, record as withdrawalRecord } from "./withdrawals.js";
 
 // ---------------------------------------------------------------- tiny DOM helper
@@ -84,14 +87,17 @@ const S = {
   box: null, // sealed trading key
   key: null, // unlocked key (hex), memory only
   account: null,
-  book: { bids: [], asks: [] },
+  book: { bids: [], asks: [] }, // of ZCD
+  books: {}, // of the other coins, by market
+  spot: 0, // the coin on the Trade page: 0 is ZCD, any other its market's number
   status: null,
   side: 1,
   orderPrice: "",
-  orderType: prefs.get().usual.spot, // "limit", "market", or "more"
+  orderType: prefs.get().usual.spot, // "limit", "market", "stop" or "more"
+  stop: { trig: "", then: "market" }, // a stop order's trigger, and whether it trades "market" or at a price of the trader's own ("limit")
   end: { choice: "", text: "" }, // how long a limit order waits (enddate.js)
   route: "start",
-  depositAsset: 0, // the coin chosen in each menu, an index into coins()
+  depositAsset: 0, // the coin chosen in each menu, by its asset number (coins.js)
   withdrawAsset: 0,
   moves: null, // deposits and withdrawals the server read from the vault
   // veil is what stands on the page for an amount that is the trader's own: dots while they hide their balances.
@@ -116,7 +122,9 @@ const A = () => S.cfg.assets;
 const zcd = (v, keep = 2) => fmt.fromUnits(v, A().base.decimals, keep);
 const tusd = (v, keep = 2) => fmt.fromUnits(v, A().quote.decimals, keep);
 const live = () => S.cfg.mode === "live";
-const coins = () => [A().base, A().quote];
+const coins = () => [A().base, A().quote]; // the pair
+const assets = () => assetsOf(S.cfg); // with the other coins
+const assetOf = (asset) => assets().find((c) => c.asset === asset);
 
 // ---------------------------------------------------------------- toasts and modals
 
@@ -571,15 +579,31 @@ async function refreshAccount() {
   S.account = next;
 }
 
+// refreshBook reads ZCD's book, whose middle says what ZCD is worth, and that of the coin on the Trade page.
 async function refreshBook() {
-  try { spotDepth.whole(S.book = await api("api/op/v1/book/0")); } catch { /* keep the last book */ }
+  const id = S.route === "trade" ? S.spot : 0;
+  const read = (m) => api(`api/op/v1/book/${m}`).catch(() => null); // null: keep the last book
+  const [zcdBook, other] = await Promise.all([read(0), id ? read(id) : null]);
+  if (zcdBook) S.book = zcdBook;
+  if (other) S.books[id] = other;
+  if (id === S.spot && (id ? other : zcdBook)) spotDepth.whole(book());
 }
+const book = () => (S.spot ? S.books[S.spot] || { bids: [], asks: [] } : S.book);
+
+// markOf is the price now of a market, which the price signers sign; null if it has none.
+const markOf = (market) => futures.marketsNow()?.find((m) => m.id === market)?.mark || null;
+// worthOf is what one of a coin's lots counts as in tUSD units: the price now, or the middle of its book. null: nobody says.
+const worthOf = (market) => { const mark = market && markOf(market); return mark ? BigInt(mark) : mid(market ? S.books[market] : S.book); };
 
 // feed brings the book and the trades of the market on the screen as they change.
 const feed = liveFeed("api/op/v1/feed", (name, data) => {
   if (S.route === "futures") futures.tell(name, data);
   else if (name === "trades") spotChart.tell(data.market, data.trades);
-  else { S.book = data; spotDepth.tell(data); redraw("book", spotBook); if (S.route === "convert") S.refreshTicket?.(); }
+  else {
+    if (data.market) S.books[data.market] = data; else S.book = data;
+    if (S.route === "convert") S.refreshTicket?.();
+    else if (data.market === S.spot) { spotDepth.tell(data); redraw("book", spotBook); }
+  }
 });
 
 // redraw draws one card again, unless the trader is pressing something in it.
@@ -668,7 +692,7 @@ async function refreshElsewhere() {
     const listed = await askWaiting(acct, Math.floor(Date.now() / 1000),
       async (time) => (await signer.signWaiting(key, S.cfg.chainId, S.cfg.vault, { acct, time })).sig, (body) => post("api/op/v1/waiting", body));
     const orders = loadOrders();
-    if (S.account?.index === acct && adopt(orders, listed).length) saveOrders(orders);
+    if (S.account?.index === acct && adopt(orders, listed, (m) => named(S.cfg, m)).length) saveOrders(orders);
   } catch { /* asked again later */ }
 }
 
@@ -721,15 +745,24 @@ async function tick() {
 
 // renderWarning shows on every page that the futures margin is running low, and calls out when it
 // gets worse. The box is only written anew when its text changes.
-const warned = { acct: null, seen: null, text: "" };
+const warned = { acct: null, seen: {}, text: "" };
 function renderWarning() {
   const acct = S.account?.found ? S.account.index : null;
-  const m = acct === null || S.status?.frozen ? null : futures.margin();
-  if (acct !== warned.acct) { warned.acct = acct; warned.seen = null; }
-  const now = m ? look(m, warned.seen) : { level: FINE, seen: warned.seen };
-  warned.seen = now.seen;
-  const w = now.level === FINE ? null : warningWords(now.level, m, (v) => tusd((v / 10000n) * 10000n));
-  if (now.news) { toast(`${w.title}.`, "bad"); alerts.tell("bad", `${w.title}. ${w.act}`, "margin"); }
+  const list = acct === null || S.status?.frozen ? null : futures.margins();
+  if (acct !== warned.acct) Object.assign(warned, { acct, seen: {} });
+  let w = null, level = FINE; // the worst: of the shared margin or of an isolated position
+  if (list) {
+    const seen = {};
+    for (const { pocket, m, name } of list) {
+      const now = look(m, warned.seen[pocket] ?? null);
+      seen[pocket] = now.seen;
+      if (now.level === FINE) continue;
+      const said = warningWords(now.level, m, (v) => tusd((v / 10000n) * 10000n), name);
+      if (now.news) { toast(`${said.title}.`, "bad"); alerts.tell("bad", `${said.title}. ${said.act}`, "margin"); }
+      if (now.level > level) { level = now.level; w = { ...said, risk: name ? RISK_ALONE : RISK }; }
+    }
+    warned.seen = seen;
+  }
   const text = w ? `${w.title}. ${w.have} ${w.act}` : "";
   const paused = S.status?.paused || 0;
   const pb = $("pausedAlert");
@@ -744,9 +777,9 @@ function renderWarning() {
   warned.text = text;
   const box = $("marginAlert");
   box.hidden = !w;
-  box.replaceChildren(...(w ? [h("div", { class: `note ${now.level === WARN ? "warn" : "bad"}`, "data-level": now.level }, h("div", {},
-    h("b", {}, `${w.title}. `), w.have, " ", w.act, h("div", { class: "small" }, RISK),
-    h("div", { class: "links" }, h("a", { href: "#/futures" }, now.level === BELOW ? "See your positions" : "Close part of a position"), h("a", { href: "#/funds" }, "Deposit"), phone.offered() && !phone.on() ? h("button", { class: "btn-link", type: "button", onclick: () => phone.open() }, "Warn me on my phone too") : null)))] : []));
+  box.replaceChildren(...(w ? [h("div", { class: `note ${level === WARN ? "warn" : "bad"}`, "data-level": level }, h("div", {},
+    h("b", {}, `${w.title}. `), w.have, " ", w.act, h("div", { class: "small" }, w.risk),
+    h("div", { class: "links" }, h("a", { href: "#/futures" }, level === BELOW ? "See your positions" : "Close part of a position"), h("a", { href: "#/funds" }, "Deposit"), phone.offered() && !phone.on() ? h("button", { class: "btn-link", type: "button", onclick: () => phone.open() }, "Warn me on my phone too") : null)))] : []));
 }
 
 // renderGuard says that the exchange has stopped the account, and what its owner can do: both ways out.
@@ -819,7 +852,7 @@ function stage() {
   if (!S.account?.found) return 3;
   if (!S.account.inTree) return 3.5;
   const a = S.account;
-  if (BigInt(a.balance.base) + BigInt(a.balance.quote) + BigInt(a.inbox.base) + BigInt(a.inbox.quote) === 0n) return 4;
+  if (BigInt(a.balance.base) + BigInt(a.balance.quote) + BigInt(a.inbox.base) + BigInt(a.inbox.quote) === 0n && !a.coins?.length && !a.inboxCoins?.length) return 4;
   return 5;
 }
 
@@ -888,22 +921,26 @@ function needAccount() {
   return null;
 }
 
+// balanceCards shows what the account holds of ZCD and tUSD, of the coin on the Trade page and of any other coin there is some of.
 function balanceCards() {
   const a = S.account?.found ? S.account : null;
   const m = a && futures.money();
-  const rows = a ? wallet.rows() : null;
-  const set = (i) => (rows?.[i].orders ? `${S.veil(fmt.fromUnits(rows[i].orders, coins()[i].decimals))} of it set aside for open orders` : "");
-  const card = (sym, v, inbox, dec, note) => {
-    const price = sym === "tUSD" ? 1 : mid(S.book), per = price && money.show(sym === "tUSD" ? v : (BigInt(v) / BigInt(A().spotLot || 1)) * BigInt(price));
+  const rows = a ? wallet.rows() : [];
+  const set = (asset) => { const r = rows.find((x) => x.asset === asset); return r?.orders ? `${S.veil(fmt.fromUnits(r.orders, assetOf(asset).decimals))} of it set aside for open orders` : ""; };
+  const card = (sym, v, inbox, dec, note, one) => { // one: what so many units are worth, [tUSD units, units]
+    const per = one && money.show((BigInt(v) * one[0]) / one[1]);
     return h("div", { class: "bal" }, h("div", { class: "sym" }, sym),
       h("div", { class: "amt" }, a ? S.veil(fmt.fromUnits(v, dec)) : "–"),
       a && per ? h("div", { class: "sub", translate: "no" }, S.veil(per)) : null,
       h("div", { class: "sub" }, a && BigInt(inbox) > 0n ? `+ ${S.veil(fmt.fromUnits(inbox, dec))} arriving` : note || "available"));
   };
+  const price = (market, lot) => { const p = worthOf(market); return p && [p, BigInt(lot)]; };
+  const more = assets().filter((c) => c.market && ((S.route === "trade" && c.market === S.spot) || rows.some((r) => r.asset === c.asset && r.total)));
   return h("div", { class: "balances" },
-    card("ZCD", a?.balance.base ?? 0, a?.inbox.base ?? 0, A().base.decimals, set(0)),
-    m?.open ? card("tUSD", m.free, a.inbox.quote, A().quote.decimals, `free; ${S.veil(tusd((m.held / 10000n) * 10000n))} backs your futures`) :
-      card("tUSD", a?.balance.quote ?? 0, a?.inbox.quote ?? 0, A().quote.decimals, set(1)));
+    card("ZCD", a?.balance.base ?? 0, a?.inbox.base ?? 0, A().base.decimals, set(0), price(0, A().spotLot || 1)),
+    m?.open ? card("tUSD", m.free, a.inbox.quote, A().quote.decimals, `free; ${S.veil(tusd((m.held / 10000n) * 10000n))} backs your futures`, [1n, 1n]) :
+      card("tUSD", a?.balance.quote ?? 0, a?.inbox.quote ?? 0, A().quote.decimals, set(1), [1n, 1n]),
+    more.map((c) => card(c.symbol, lotsIn(a?.coins, c.market), lotsIn(a?.inboxCoins, c.market), c.decimals, set(c.asset), price(c.market, 1))));
 }
 
 // ---------------------------------------------------------------- trade
@@ -911,16 +948,25 @@ function balanceCards() {
 const ordersKey = (acct = S.account?.index) => `zycord.orders.${S.cfg.vault}.${acct}`;
 const loadOrders = (acct) => { try { return JSON.parse(localStorage.getItem(ordersKey(acct)) || "[]"); } catch { return []; } };
 const lots = (q) => zcd(fmt.lotsToDrops(q, A()));
-// unit says how an order's amounts and prices read: ZCD, or the futures market it names (o.fut).
-const SPOT = { sym: "ZCD", amt: lots, price: (raw) => fmt.rawToPrice(raw, A()), parseAmt: (t) => fmt.lotsFromText(t, A()), parsePrice: (t) => fmt.priceToRaw(t, A()),
-  badAmount: () => badAmount(), badPrice: () => badPrice(), priceSteps: () => priceSteps(() => "")(), amtSteps: () => zcdSteps() };
-const unit = (o) => { const m = o.fut && S.cfg.futures.find((x) => x.id === o.fut); return m ? contracts(m) : SPOT; };
+// unit says how an order's amounts and prices read: ZCD, or the coin or future it names (o.coin, o.fut).
+const SPOT = { sym: "ZCD", amt: lots, brief: (q) => zcd(fmt.lotsToDrops(q, A()), 1), price: (raw) => fmt.rawToPrice(raw, A()), parseAmt: (t) => fmt.lotsFromText(t, A()), parsePrice: (t) => fmt.priceToRaw(t, A()),
+  badAmount: () => badAmount(), badPrice: () => badPrice(), priceSteps: () => priceSteps(), amtSteps: () => zcdSteps(), get per() { return fmt.units(A().base.decimals) / fmt.lotOf(A()); } };
+const marketNamed = (id) => [...S.cfg.futures, ...(S.cfg.coins || []), ...Object.values(S.cfg.stopBy || {})].find((m) => m.id === id);
+const unit = (o) => { const m = marketOf(o) && marketNamed(marketOf(o)); return m ? contracts(m) : SPOT; };
+const trigUnit = (o) => (o.trigMkt ? contracts(marketNamed(o.trigMkt) || { id: o.trigMkt, symbol: `market ${o.trigMkt}`, amountDecimals: 0, priceDecimals: 6 }) : unit(o)); // of its trigger price
+const spotUnit = () => unit({ coin: S.spot });
+// stopBy is the market whose signed price a stop order for the coin on the Trade page waits for; undefined: it has none.
+const stopBy = () => S.cfg.stopBy?.[S.spot];
+const priceNow = () => { const by = stopBy(), mark = by && markOf(by.id); return mark ? contracts(by).price(mark) : ""; };
+// isFut: a program (runner.js) keeps the number of its market in fut, also a coin's.
+const isFut = (p) => !!p.fut && !isCoin(S.cfg, p.fut);
 const saveOrders = (o, acct) => localStorage.setItem(ordersKey(acct), JSON.stringify(keep(o)));
 
 const withdrawalsKey = (acct = S.account?.index) => `zycord.withdrawals.${S.cfg.vault}.${acct}`;
 const loadWithdrawals = (acct) => { try { return JSON.parse(localStorage.getItem(withdrawalsKey(acct)) || "[]"); } catch { return []; } };
 const saveWithdrawals = (w, acct) => localStorage.setItem(withdrawalsKey(acct), JSON.stringify(w.slice(-50)));
-const withdrawn = (w) => [w.base ? `${zcd(w.base)} ZCD` : "", w.quote ? `${tusd(w.quote)} tUSD` : ""].filter(Boolean).join(" and ");
+const coinText = (market, amount) => { const c = assetOf(1 + market); return `${c ? fmt.fromUnits(amount, c.decimals) : amount} ${c ? c.symbol : `of coin ${market}`}`; };
+const withdrawn = (w) => (w.coin ? coinText(w.coin, w.base) : [w.base ? `${zcd(w.base)} ZCD` : "", w.quote ? `${tusd(w.quote)} tUSD` : ""].filter(Boolean).join(" and "));
 
 const spotChart = marketChart({ h, api, prefs, money, vault: () => S.cfg.vault, mine });
 
@@ -928,33 +974,33 @@ const spotChart = marketChart({ h, api, prefs, money, vault: () => S.cfg.vault, 
 function mine(market) {
   if (!S.account?.found) return { trades: [], lines: [] };
   const trades = (S.pnl?.index === S.account.index ? S.pnl.trades : []).filter((t) => t.market === market && t.qty).map((t) => ({ time: t.time, buy: !!t.buy, qty: t.qty, price: t.quote / t.qty }));
-  const u = unit({ fut: market });
-  const orders = loadOrders().filter((o) => (o.fut || 0) === market && !o.market && describe(o, String).open).map((o) => (o.trig ?
-    { price: o.trig, text: `${!o.reduce ? "Stop order" : kindOf(o) === LOSS ? "Stop-loss" : "Take-profit"}, ${u.amt(o.qty)} ${u.sym}`, cls: "warn" } :
+  const u = unit(named(S.cfg, market));
+  const orders = loadOrders().filter((o) => marketOf(o) === market && (!o.market || o.trig) && describe(o, String).open).map((o) => (o.trig ?
+    { price: Number(across(o.trig, trigUnit(o), u)), text: `${!o.reduce ? "Stop order" : kindOf(o) === LOSS ? "Stop-loss" : "Take-profit"}, ${u.amt(o.qty)} ${u.sym}`, cls: "warn" } :
     { price: o.price, text: `${o.side === 1 ? "Buy" : "Sell"} ${u.amt(o.qty)} ${u.sym}`, cls: o.side === 1 ? "buy" : "sell" }));
   return { trades, lines: [...futures.lines(market), ...orders] };
 }
 const spotDepth = depthChart({ h, tusd });
 const spotSteps = grouper(h, () => redraw("book", spotBook));
 function spotBook() {
-  const book = S.book || { bids: [], asks: [] };
-  const { step, el: steps } = spotSteps.of(0, (book.asks?.[0] || book.bids?.[0])?.price, (n) => fmt.rawToPrice(n, A()));
-  const asks = group(book.asks || [], step, true).slice(0, 8).reverse();
-  const bids = group(book.bids || [], step, false).slice(0, 8);
+  const b = book(), u = spotUnit();
+  const { step, el: steps } = spotSteps.of(S.spot, (b.asks?.[0] || b.bids?.[0])?.price, (n) => u.price(n));
+  const asks = group(b.asks || [], step, true).slice(0, 8).reverse();
+  const bids = group(b.bids || [], step, false).slice(0, 8);
   const maxQ = Math.max(1, ...asks.map((l) => l.qty), ...bids.map((l) => l.qty));
   const row = (l, cls) => {
     const bar = h("div", { class: "bar" });
     bar.style.width = `${Math.round((l.qty / maxQ) * 100)}%`;
-    return h("div", { class: `row ${cls}`, title: "Use this price", onclick: () => { S.orderPrice = fmt.rawToPrice(l.price, A()).replace(/,/g, ""); S.side = cls === "ask" ? 1 : 0; draw(); } },
-      bar, h("span", { class: "p" }, fmt.rawToPrice(l.price, A())), h("span", {}, zcd(fmt.lotsToDrops(l.qty, A()), 1)), h("span", {}, tusd(BigInt(l.qty) * BigInt(l.price), 0)));
+    return h("div", { class: `row ${cls}`, title: "Use this price", onclick: () => { S.orderPrice = u.price(l.price).replace(/,/g, ""); if (S.orderType === "stop") S.stop.then = "limit"; S.side = cls === "ask" ? 1 : 0; draw(); } },
+      bar, h("span", { class: "p" }, u.price(l.price)), h("span", {}, u.brief(l.qty)), h("span", {}, tusd(BigInt(l.qty) * BigInt(l.price), 0)));
   };
-  const bestAsk = book.asks?.[0]?.price, bestBid = book.bids?.[0]?.price;
+  const bestAsk = b.asks?.[0]?.price, bestBid = b.bids?.[0]?.price;
   return h("div", { class: "card", id: "book" },
     h("div", { class: "card-head" }, h("h2", {}, "Order book"), steps),
     h("div", { class: "book" },
-      h("div", { class: "row head" }, h("span", {}, "Price (tUSD)"), h("span", {}, "Amount (ZCD)"), h("span", {}, "Total")),
+      h("div", { class: "row head" }, h("span", {}, "Price (tUSD)"), h("span", {}, `Amount (${u.sym})`), h("span", {}, "Total")),
       asks.length ? asks.map((l) => row(l, "ask")) : h("div", { class: "empty" }, "No one is selling yet"),
-      h("div", { class: "spread" }, bestAsk && bestBid ? `Spread ${fmt.rawToPrice(bestAsk - bestBid, A())} tUSD` : "—"),
+      h("div", { class: "spread" }, bestAsk && bestBid ? `Spread ${u.price(bestAsk - bestBid)} tUSD` : "—"),
       bids.length ? bids.map((l) => row(l, "bid")) : h("div", { class: "empty" }, "No one is buying yet")),
     h("p", { class: "hint" }, "Tap a price to use it. The book shows amounts only, never who placed them."));
 }
@@ -962,22 +1008,36 @@ function spotBook() {
 const spotPanels = arranger({ h, prefs, draw: () => draw(), page: "spot", extra: "depth",
   start: { rows: [[{ p: ["chart"] }, { p: ["trades"] }], [{ p: ["book"] }, { p: ["ticket"] }, { p: ["balances", "depth"] }], [{ p: ["orders"] }]], off: ["depth"] },
   all: {
-    chart: { name: "Price chart", w: 3, min: 380, wide: true, hides: true, el: () => spotChart.view(0, SPOT).chart },
-    trades: { name: "Latest trades", w: 1, min: 300, hides: true, el: () => spotChart.view(0, SPOT).trades },
+    chart: { name: "Price chart", w: 3, min: 380, wide: true, hides: true, el: () => spotChart.view(S.spot, spotUnit()).chart },
+    trades: { name: "Latest trades", w: 1, min: 300, hides: true, el: () => spotChart.view(S.spot, spotUnit()).trades },
     book: { name: "Order book", w: 1, min: 260, hides: true, el: spotBook },
     ticket: { name: "Order form", w: 1.15, min: 300, el: orderForm },
-    balances: { name: "Your balances", w: 1, min: 280, hides: true, el: () => h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your balances"), h("a", { href: "#/funds", class: "small" }, "Deposit")), balanceCards(),
-      S.account?.lock?.own ? h("div", { class: "note warn mt" }, "Your account is locked: spot trading is off. Withdrawals and exits still work.") : null) },
-    depth: { name: "Depth chart", w: 1, min: 280, hides: true, el: () => spotDepth.view(0, SPOT) },
+    balances: { name: "Your balances", w: 1, min: 280, hides: true, el: () => [h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your balances"), h("a", { href: "#/funds", class: "small" }, "Deposit")), balanceCards(),
+      S.account?.lock?.own ? h("div", { class: "note warn mt" }, "Your account is locked: spot trading is off. Withdrawals and exits still work.") : null), stopBy() ? futures.mover(stopBy(), "a stop order") : null] },
+    depth: { name: "Depth chart", w: 1, min: 280, hides: true, el: () => spotDepth.view(S.spot, spotUnit()) },
     orders: { name: "Your orders", w: 3, min: 380, wide: true, el: () => [programs(), myOrders()] },
   } });
 
-views.trade = () => h("div", {},
-    h("h1", {}, "Trade ZCD"),
-    h("p", { class: "lead" }, "Spot trading of ZCD against tUSD. Orders settle in the next proven batch."),
+views.trade = () => {
+  const { sym } = spotUnit(), more = S.cfg.coins || [];
+  const tab = (id, u, p) => h("button", { type: "button", class: S.spot === id ? "on" : "", "data-spot": id, onclick: () => chooseCoin(id) }, u.sym + (p ? `  ${u.price(p)}` : ""));
+  return h("div", {},
+    h("h1", {}, `Trade ${sym}`),
+    h("p", { class: "lead" }, `Spot trading of ${sym} against tUSD. Orders settle in the next proven batch.`),
     needAccount(),
-    info.bar(0, spotPanels.tools()),
+    info.bar(S.spot, spotPanels.tools()),
+    more.length ? h("div", { class: "seg wide-tabs mt", role: "tablist" }, tab(0, SPOT, worthOf(0)), more.map((m) => tab(m.id, contracts(m), worthOf(m.id)))) : null,
     spotPanels.view());
+};
+
+// chooseCoin puts another coin on the Trade page. What was typed was for the old one.
+function chooseCoin(id) {
+  Object.assign(S, { spot: id, orderPrice: "" });
+  S.stop.trig = "";
+  if (S.route !== "trade") return;
+  draw();
+  Promise.all([refreshBook(), spotChart.refresh()]).then(fresh);
+}
 
 // clock is the time the end of an order is counted from. The exchange goes by its batches, and a test network's may
 // be ahead of this device.
@@ -985,27 +1045,30 @@ const clock = () => Math.max(Date.now() / 1000, S.status?.batchTime || 0);
 
 // signOrders signs orders: for each what the operator gets (body) and what this browser keeps of it (kept). `by` is the
 // advanced order it belongs to (runner.js).
+// The orders of one list are all of the account itself or all of the same isolated position (pocket).
 async function signOrders(list) {
   const key = await unlockKey();
-  const acct = S.account.index;
+  const acct = S.account.index + (list[0].pocket || 0);
   const { id, ids, epoch } = await api(`api/op/v1/nonce/${acct}${list.length > 1 ? `?ids=${list.length}` : ""}`);
   if (list.length > 1 && !(ids?.length >= list.length)) throw new Error(`Your account has room for ${ids?.length || 0} more orders right now. Cancel some first.`);
   const out = [];
   for (const [i, x] of list.entries()) out.push(await signOrder(key, acct, x, list.length > 1 ? ids[i] : id, epoch));
   return out;
 }
-async function signOrder(key, acct, { side, limit, qty, rest, market, fut, trig, below, reduce, only, by, until }, id, epoch) {
-  const maxFee = Number(fut ? S.cfg.fees.tiers[0].perpTaker : S.cfg.maxFee);
-  const o = { acct, market: fut || 0, side, limit: Number(limit), qty: Number(qty), maxFee, expiry: until || 0, rest, id, ...(trig ? { trig: Number(trig), below: !!below } : {}), ...(reduce ? { reduce: true } : {}) };
+async function signOrder(key, acct, x, id, epoch) {
+  const { side, limit, qty, rest, market, trig, below, trigMkt, reduce, only, by, until, pocket } = x, number = marketOf(x), where = named(S.cfg, number);
+  const maxFee = Number(where.fut ? S.cfg.fees.tiers[0].perpTaker : S.cfg.maxFee);
+  const other = trig && trigMkt && trigMkt !== number ? { trigMkt } : {}; // whose price it waits for, if not its own market's
+  const o = { acct, market: number, side, limit: Number(limit), qty: Number(qty), maxFee, expiry: until || 0, rest, id, ...(trig ? { trig: Number(trig), below: !!below, ...other } : {}), ...(reduce ? { reduce: true } : {}) };
   // The epoch is signed too: after another operator took over, the orders from before are worth nothing.
   const { sig } = await signer.signOrder(key, S.cfg.chainId, S.cfg.vault, { ...o, epoch });
   return { body: { ...o, sig, ...(only ? { post: true } : {}) },
-    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...(fut ? { fut } : {}), ...(trig ? { trig: o.trig, below: o.below } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}), ...(until ? { until } : {}) } };
+    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...where, ...(pocket ? { pocket } : {}), ...(trig ? { trig: o.trig, below: o.below, ...other } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}), ...(until ? { until } : {}) } };
 }
 // keepReceipts puts sent orders into this browser's list. refreshElsewhere may have listed them in the meantime.
 // They belong to the account that signed them, also if another one is open by now.
 function keepReceipts(signed, rcs) {
-  const { acct } = signed[0].body;
+  const acct = mainOf(signed[0].body.acct);
   saveOrders([...loadOrders(acct).filter((x) => !(x.elsewhere && rcs.some((rc) => rc.ok && x.seq === rc.seq))), ...signed.map(({ kept }, i) => ({ ...rcs[i], ...kept, at: Date.now() }))], acct);
 }
 async function sendOrder(signed) {
@@ -1025,20 +1088,20 @@ async function placeMany(list) {
   const rcs = await inParts(signed.map(({ body }) => ({ order: body })), (part) => post("api/op/v1/batch", part));
   keepReceipts(signed, rcs);
   const no = rcs.findIndex((rc) => !rc.ok);
-  return { good: rcs.filter((rc) => rc.ok).length, why: no < 0 ? "" : `${words(rcs[no].reason, signed[no].body)}.` };
+  return { good: rcs.filter((rc) => rc.ok).length, why: no < 0 ? "" : `${words(rcs[no].reason, list[no], unit(list[no]).sym)}.` };
 }
 
 // placeOrder signs an order, sends it, keeps its receipt in this browser, and says in words what became of it.
 const placeOrder = async (x) => (await sendOne(x)).text;
 // sendOne gives the fills as well, and `why` if the trader's own order kept it from trading.
 async function sendOne(x) {
-  const { side, qty, fut, trig, until } = x, [signed] = await signOrders([x]), o = signed.body;
+  const { side, trig, until } = x, [signed] = await signOrders([x]), o = signed.body;
   const rc = await sendOrder(signed);
-  if (!rc.ok) throw new Error(`Order refused: ${words(rc.reason, o)}.`);
+  const u = unit(x);
+  if (!rc.ok) throw new Error(`Order refused: ${words(rc.reason, x, u.sym)}.`);
   const filled = (rc.fills || []).reduce((s, f) => s + f.qty, 0);
   const did = side === 1 ? "Bought" : "Sold";
-  const u = unit({ fut });
-  const own = !rc.rested && filled < o.qty && ownInTheWay(loadOrders().filter((x) => x.seq !== rc.seq), { side, limit: o.limit, fut });
+  const own = !rc.rested && filled < o.qty && ownInTheWay(loadOrders().filter((x) => x.seq !== rc.seq), { side, limit: o.limit, ...named(S.cfg, o.market) });
   const why = own ? `Your own order to ${own.side === 1 ? "buy" : "sell"} at ${u.price(own.price)} tUSD is next in the book, and nobody trades with themselves: cancel or change it first.` : "", and = why && ` ${why}`;
   const text = !filled ? (rc.rested ? (until ? `Your order waits until ${fmt.when(until)}.` : trig ? "Your order waits for its price." : "Your order is in the book.") : `${own ? "Nothing traded" : "Nothing matched"}, so the order was dropped.${and}`) :
     rc.rested ? `${did} ${u.amt(filled)} ${u.sym}, the rest is in the book.` :
@@ -1049,7 +1112,8 @@ async function sendOne(x) {
 // cancelOrder takes an order out of the book.
 async function cancelOrder(o) {
   const key = await unlockKey();
-  const c = { acct: S.account.index, seq: o.seq };
+  const known = loadOrders().find((y) => y.seq === o.seq);
+  const c = { acct: S.account.index + (o.pocket || known?.pocket || 0), seq: o.seq };
   const { sig } = await signer.signCancel(key, S.cfg.chainId, S.cfg.vault, c);
   const rc = await post("api/op/v1/cancels", { ...c, sig });
   if (!rc.ok) throw Object.assign(new Error(`Cancel refused: ${words(rc.reason)}.`), { refused: true });
@@ -1063,34 +1127,37 @@ async function cancelOrder(o) {
 // is the order it replaces. The balance shown is the last published batch's, so a sale of a moment
 // ago is not in it yet.
 const others = (except) => loadOrders().filter((x) => x !== except && x.seq !== except?.seq);
-const rates = () => ({ lot: A().spotLot, fee: S.cfg.maxFee, den: S.cfg.fees.den });
-const held = (side) => (side === 1 ? S.account.balance.quote : S.account.balance.base);
-const payable = (o, except) => covers(others(except), o, held(o.side), rates());
+const rates = (coin) => ({ lot: coin ? 1 : A().spotLot, fee: S.cfg.maxFee, den: S.cfg.fees.den });
+const held = ({ side, coin }) => (side === 1 ? S.account.balance.quote : coin ? lotsIn(S.account.coins, coin) : S.account.balance.base);
+const payable = (o, except) => covers(others(except), o, held(o), rates(o.coin));
 const tooMuch = (o, orders) => {
-  const buy = o.side === 1, show = buy ? tusd : zcd, sym = buy ? "tUSD" : "ZCD";
-  const { own, waiting } = needs(orders, o, rates());
-  return `Not enough ${sym}: this order needs ${buy ? "up to " : ""}${show(own)} ${sym}${waiting ? `, your other ${buy ? "buy" : "sell"} orders ${show(waiting)}` : ""}, and you have ${S.veil(show(held(o.side)))} (as of batch #${S.account.balanceAt}). Deposit more or lower the amount.`;
+  const buy = o.side === 1, u = unit(o), show = buy ? tusd : o.coin ? u.amt : zcd, sym = buy ? "tUSD" : u.sym;
+  const { own, waiting } = needs(orders, o, rates(o.coin));
+  return `Not enough ${sym}: this order needs ${buy ? "up to " : ""}${show(own)} ${sym}${waiting ? `, your other ${buy ? "buy" : "sell"} orders ${show(waiting)}` : ""}, and you have ${S.veil(show(held(o)))} (as of batch #${S.account.balanceAt}). Deposit more or lower the amount.`;
 };
 
 // The up and down buttons: a price moves by the smallest step there is, an amount by 0.1.
-const priceSteps = (start) => () => {
+const priceSteps = () => {
   const tick = fmt.priceTick(A()).replace(/,/g, "");
-  return { by: tick, dec: tick.length - tick.indexOf(".") - 1, min: tick, start: start().replace(/,/g, "") };
+  return { by: tick, dec: tick.length - tick.indexOf(".") - 1, min: tick };
 };
 const zcdSteps = () => ({ by: AMOUNT_STEP, unit: zcd(fmt.lotsToDrops(1, A())).replace(/,/g, ""), dec: A().base.decimals });
-const moneySteps = (base) => () => ({ by: AMOUNT_STEP, dec: base ? A().base.decimals : A().quote.decimals });
+const moneySteps = (asset) => () => ({ by: AMOUNT_STEP, dec: assetOf(asset).decimals });
 // bestPrice is what the other side of the book asks or bids, where an empty price field starts.
-const bestPrice = () => { const l = (S.side === 1 ? S.book?.asks : S.book?.bids)?.[0]; return l ? fmt.rawToPrice(l.price, A()) : ""; };
+const bestPrice = () => { const l = (S.side === 1 ? book().asks : book().bids)?.[0]; return l ? spotUnit().price(l.price) : ""; };
 
 const badAmount = () => `Amounts move in steps of ${zcd(fmt.lotsToDrops(1, A()))} ZCD.`;
 const badPrice = () => `Prices move in steps of ${fmt.priceTick(A())} tUSD per ZCD.`;
 
 function orderForm() {
-  const buy = S.side === 1, market = S.orderType === "market";
+  const id = S.spot, u = spotUnit(), sym = u.sym, coin = id || undefined;
+  if (S.orderType === "stop" && !stopBy()) S.orderType = "limit";
+  const buy = S.side === 1, market = S.orderType === "market", stop = S.orderType === "stop";
+  const byMarket = market || (stop && S.stop.then === "market"); // no price of the trader's own
   const ready = S.account?.found && S.account.inTree && !S.account.lock?.own;
-  let price, qty, rest, only, err;
+  let price, qty, rest, only, trigger, tail, err;
   const end = endField(h, S.end, { now: clock, changed: () => update() });
-  const waits = () => { end.el.hidden = !rest.checked; }; // an order that never waits needs no end
+  const waits = () => { end.el.hidden = !stop && !rest.checked; }; // an order that never waits needs no end
   let shown = null; // the market order the trader sees described
   const fee = Number(S.cfg.maxFee);
   const summary = h("dl", { class: "kv sum" });
@@ -1101,105 +1168,161 @@ function orderForm() {
     line(market ? "Fee, about" : "Fee, at most", `${tusd(f, 2)} tUSD (${fmt.pct(fee, S.cfg.fees.den)})`);
   };
   const updateMarket = (q) => {
-    shown = q ? marketOrder(S.book, S.side, q) : null;
+    shown = q ? marketOrder(book(), S.side, q) : null;
     if (!q) return;
     if (!shown) { err.textContent = `No one is ${buy ? "selling" : "buying"} right now.`; return; }
-    line(buy ? "Worst price you can pay" : "Worst price you can get", `${fmt.rawToPrice(shown.limit, A())} tUSD`);
-    if (shown.filled < q) line("Can trade now, about", `${lots(shown.filled)} of ${lots(q)} ZCD`);
+    line(buy ? "Worst price you can pay" : "Worst price you can get", `${u.price(shown.limit)} tUSD`);
+    if (shown.filled < q) line("Can trade now, about", `${u.amt(shown.filled)} of ${u.amt(q)} ${sym}`);
     lines(shown.total, buy ? "You pay about" : "You receive about");
-    const now = buy ? { side: 1, lots: 1n, price: shown.total } : { side: 0, lots: shown.filled }; // it never waits in the book: only its own cost counts
-    if (ready && shown.filled && !covers([], now, held(S.side), rates())) err.textContent = tooMuch(now, []);
+    const now = buy ? { side: 1, lots: 1n, price: shown.total } : { side: 0, lots: shown.filled, coin }; // it never waits in the book: only its own cost counts
+    if (ready && shown.filled && !covers([], now, held(now), rates(coin))) err.textContent = tooMuch(now, []);
+  };
+  // wait is the stop order that the fields say, without its amount: { bad } if something is wrong, null if one is empty.
+  const wait = () => {
+    const by = contracts(stopBy()), mark = markOf(stopBy().id);
+    const trig = trigger.value ? by.parsePrice(trigger.value) : 0n, limit = byMarket || !price.value ? 0n : u.parsePrice(price.value);
+    if (trig === null) return { bad: by.badPrice() };
+    if (limit === null) return { bad: u.badPrice() };
+    if (!mark) return { bad: "The price now is not known. Try again in a moment." };
+    if (!trig || (!byMarket && !limit)) return null;
+    return triggerOrder({ side: S.side, qty: 0n, trig, mark: BigInt(mark), limit, coin: true, own: across(trig, by, u) }) || { bad: "The price is there already. Use a market order, or another trigger price." };
+  };
+  // tells says under the form what happens once the price is there. loss: it sells after a fall.
+  const tells = (loss) => { tail.textContent = `${!byMarket ? "At its price it goes into the book at your own price, and what does not trade right away waits there." :
+    loss ? "At its price it trades against the best offers in the book, at up to 5% below the trigger. What finds nobody waits in the book." :
+    "At its price it trades against the best offers in the book, at up to 2% beyond the trigger. What finds nobody is dropped."} No money is set aside for it while it waits.`; };
+  const updateStop = (q) => {
+    const w = wait();
+    shown = null;
+    tells(!!w && !buy && w.below);
+    if (w?.bad) { err.textContent = w.bad; return; }
+    if (!w || !q) return;
+    line("Waits until the price now is", `${w.below ? "at or below" : "at or above"} ${contracts(stopBy()).price(w.trig)} tUSD`);
+    if (byMarket) line(buy ? "Worst price you can pay" : "Worst price you can get", `${u.price(w.limit)} tUSD`);
+    lines(q * w.limit);
+    // Nothing is set aside for it while it waits, so it is compared with all there is.
+    const now = { side: S.side, lots: q, price: w.limit, coin };
+    if (ready && !covers([], now, held(now), rates(coin))) { err.textContent = tooMuch(now, []); return; }
+    shown = w;
   };
   // most is the largest amount the balance pays for at `price`, or right now at the market, next to
-  // the trader's other orders on this side.
-  const most = (price) => {
-    const free = held(S.side), fut = buy && futures.money();
+  // the trader's other orders on this side (`alone`: without them).
+  const most = (price, alone) => {
+    const free = held({ side: S.side, coin }), fut = buy && futures.money(), beside = alone ? [] : others();
     const have = fut?.open && fut.free < BigInt(free) ? fut.free : free; // positions need the rest as margin
     const pays = (q) => {
-      if (price) return covers(others(), { side: S.side, lots: q, price }, have, rates());
-      const o = marketOrder(S.book, S.side, q);
-      return !!o && o.filled === q && covers(others(), buy ? { side: 1, lots: 1n, price: o.total } : { side: 0, lots: q }, have, rates());
+      if (price) return covers(beside, { side: S.side, lots: q, price, coin }, have, rates(coin));
+      const o = marketOrder(book(), S.side, q);
+      return !!o && o.filled === q && covers(beside, buy ? { side: 1, lots: 1n, price: o.total } : { side: 0, lots: q, coin }, have, rates(coin));
     };
-    const top = buy ? (price ? BigInt(have) / price : (S.book?.asks || []).reduce((t, l) => t + BigInt(l.qty), 0n)) : BigInt(have) / BigInt(A().spotLot);
+    const top = buy ? (price ? BigInt(have) / price : (book()?.asks || []).reduce((t, l) => t + BigInt(l.qty), 0n)) : BigInt(have) / BigInt(rates(coin).lot);
     return mostLots(top, (q) => q === 0n || pays(q));
   };
   let top = 0n; // the most, as last shown
   const measure = () => {
-    const raw = market ? 0n : fmt.priceToRaw(price.value, A());
+    if (stop) { const w = wait(); top = w?.limit ? most(w.limit, true) : buy ? 0n : most(1n, true); return; }
+    const raw = market ? 0n : u.parsePrice(price.value);
     top = market || raw || !buy ? most(raw || (market ? 0n : 1n)) : 0n;
   };
   const bar = sizeBar(h, "Size", (pct) => {
-    if (ready && !market && !price.value) { price.value = bestPrice().replace(/,/g, ""); measure(); } // not update: it would put the slider back to 0
-    qty.value = top ? lots(share(top, pct)).replace(/,/g, "") : "";
+    if (ready && !byMarket && !stop && !price.value) { price.value = bestPrice().replace(/,/g, ""); measure(); } // not update: it would put the slider back to 0
+    qty.value = top ? u.amt(share(top, pct)).replace(/,/g, "") : "";
     update();
   });
   const update = () => {
-    const q = fmt.lotsFromText(qty.value, A());
+    const q = u.parseAmt(qty.value);
     err.textContent = "";
     summary.replaceChildren();
     if (ready) {
       measure();
       bar.at(top, q || 0n);
     }
-    if (qty.value && q === null) err.textContent = badAmount();
+    if (trigger) S.stop.trig = trigger.value;
+    if (price) S.orderPrice = price.value;
+    if (qty.value && q === null) err.textContent = u.badAmount();
     if (market) return updateMarket(q);
-    const raw = fmt.priceToRaw(price.value, A());
-    if (price.value && raw === null) err.textContent = badPrice();
+    if (stop) return updateStop(q);
+    const raw = u.parsePrice(price.value);
+    if (price.value && raw === null) err.textContent = u.badPrice();
     if (raw && q) {
+      const o = { side: S.side, lots: q, price: raw, coin };
       lines(q * raw);
-      if (ready && !payable({ side: S.side, lots: q, price: raw })) err.textContent = tooMuch({ side: S.side, lots: q, price: raw }, others());
+      if (ready && !payable(o)) err.textContent = tooMuch(o, others());
     }
-    S.orderPrice = price.value;
   };
   const submit = async () => {
-    const q = fmt.lotsFromText(qty.value, A());
-    const raw = market ? null : fmt.priceToRaw(price.value, A());
-    if (!q || (!market && !raw)) { err.textContent = market ? "Enter an amount." : "Enter a price and an amount."; return; }
+    const q = u.parseAmt(qty.value);
+    const raw = byMarket ? null : u.parsePrice(price.value);
+    if (!q || (!byMarket && !raw) || (stop && !trigger.value)) {
+      err.textContent = stop ? "Enter a trigger price, an amount and, if you chose your own, a price." : market ? "Enter an amount." : "Enter a price and an amount.";
+      return;
+    }
+    if (stop && !shown) return; // the form says why
     try {
       let limit = raw;
       const before = shown;
+      const what = market ? "A market order: it trades right away." : stop ? "A stop order: it waits, out of the book, until the price now reaches its trigger." : `A limit order at ${u.price(raw)} tUSD per ${sym}.`;
       // A market order that the form has not described yet is not asked about: it is stopped below.
-      if ((!market || before) && !(await sure(market ? "market" : "limit", `${buy ? "Buy" : "Sell"} ${lots(q)} ZCD?`, [h("p", {}, market ? "A market order: it trades right away." : `A limit order at ${fmt.rawToPrice(raw, A())} tUSD per ZCD.`), summary.cloneNode(true)], { confirm: buy ? "Buy ZCD" : "Sell ZCD" }))) return;
+      if ((!market || before) && !(await sure(market ? "market" : "limit", `${buy ? "Buy" : "Sell"} ${u.amt(q)} ${sym}?`, [h("p", {}, what), summary.cloneNode(true)], { confirm: buy ? `Buy ${sym}` : `Sell ${sym}` }))) return;
       if (market) {
         await refreshBook();
         update();
         if (!shown) return;
-        const best = BigInt((buy ? S.book.asks : S.book.bids)[0].price);
+        const best = BigInt((buy ? book().asks : book().bids)[0].price);
         if (!before || worse(S.side, best, before.limit)) { // nothing left within it
           err.textContent = "The price just moved. Check the new worst price and press again.";
           return;
         }
         limit = before.limit; // what the trader agreed to
       }
+      if (stop) {
+        await futures.refresh(); // the price now
+        update();
+        if (!shown) return;
+        if (shown.below !== before.below) { err.textContent = "The price just went past your trigger. Check it and press again."; return; }
+        const { until, bad } = end.read();
+        if (bad) { err.textContent = bad; return; }
+        toast(await placeOrder({ side: S.side, limit: before.limit, qty: q, rest: before.rest, market: byMarket, coin, trig: before.trig, below: before.below, trigMkt: stopBy().id, until }), "ok");
+        qty.value = trigger.value = S.stop.trig = "";
+        refreshBook().then(() => draw());
+        return;
+      }
       const stays = !market && (rest.checked || only.checked), { until, bad } = stays ? end.read() : { until: 0 };
       if (bad) { err.textContent = bad; return; }
-      toast(await placeOrder({ side: S.side, limit, qty: q, rest: stays, market, only: !market && only.checked, until }), "ok");
+      toast(await placeOrder({ side: S.side, limit, qty: q, rest: stays, market, only: !market && only.checked, until, coin }), "ok");
       qty.value = "";
       refreshBook().then(() => draw());
     } catch (e) { toast(e.message, "bad"); }
   };
   const type = (t, label) => h("button", { type: "button", class: S.orderType === t ? "on" : "", onclick: () => { S.orderType = t; draw(); } }, label);
   const sides = h("div", { class: "seg", role: "tablist" },
-      h("button", { type: "button", class: buy ? "on buy" : "", onclick: () => { S.side = 1; draw(); } }, "Buy ZCD"),
-      h("button", { type: "button", class: !buy ? "on sell" : "", onclick: () => { S.side = 0; draw(); } }, "Sell ZCD"));
-  const kinds = h("div", { class: "seg many", role: "tablist" }, type("limit", "Limit order"), type("market", "Market order"), type("more", "Advanced"));
+      h("button", { type: "button", class: buy ? "on buy" : "", onclick: () => { S.side = 1; draw(); } }, `Buy ${sym}`),
+      h("button", { type: "button", class: !buy ? "on sell" : "", onclick: () => { S.side = 0; draw(); } }, `Sell ${sym}`));
+  const kinds = h("div", { class: "seg many", role: "tablist" }, type("limit", "Limit order"), type("market", "Market order"), stopBy() ? type("stop", "Stop order") : null, type("more", "Advanced"));
   if (S.orderType === "more") {
-    const { el, update: again } = advanced.form({ id: 0, u: SPOT, side: S.side, ready, book: () => S.book, mark: () => null, most, pos: 0n,
-      bad: ({ qty: q, price: p }) => (payable({ side: S.side, lots: q, price: p }) ? "" : tooMuch({ side: S.side, lots: q, price: p }, others())),
+    const { el, update: again } = advanced.form({ id, u, side: S.side, ready, spot: true, book, mark: () => null, most, pos: 0n,
+      bad: ({ qty: q, price: p }) => { const o = { side: S.side, lots: q, price: p, coin }; return payable(o) ? "" : tooMuch(o, others()); },
       place: placeMany, done: () => { refreshBook().then(() => draw()); } });
     S.refreshTicket = again;
     setTimeout(again, 0);
     return h("div", { class: "card", id: "ticket" }, sides, kinds, el);
   }
+  const then = (t, label) => h("button", { type: "button", class: S.stop.then === t ? "on" : "", onclick: () => { S.stop.then = t; draw(); } }, label);
   const form = h("div", { class: "card", id: "ticket" },
     sides,
     kinds,
-    market ? null : h("label", { class: "field" }, h("span", {}, "Price per ZCD"),
-      h("div", { class: "input" }, price = h("input", { inputmode: "decimal", placeholder: "0", "data-field": "price", value: S.orderPrice, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"), stepper(h, price, "Price", "tUSD", priceSteps(bestPrice)))),
+    stop ? [h("p", { class: "hint first" }, "It waits, out of the book, until the price now reaches your trigger. The trigger can be above or below."),
+      h("label", { class: "field" }, h("span", {}, "Trigger price"),
+        h("div", { class: "input" }, trigger = h("input", { inputmode: "decimal", placeholder: "0", "data-field": "trigger", value: S.stop.trig, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"),
+          stepper(h, trigger, "Trigger price", "tUSD", () => ({ ...contracts(stopBy()).priceSteps(), start: priceNow().replace(/,/g, "") })))),
+      h("p", { class: "hint", id: "priceNow" }, `The price now is ${priceNow() || "…"} tUSD. The price signers set it, not the last trade.`),
+      h("div", { class: "field" }, h("span", { class: "label" }, "Then trade"), h("div", { class: "seg", role: "tablist" }, then("market", "At the market price"), then("limit", "At my price")))] : null,
+    byMarket ? null : h("label", { class: "field" }, h("span", {}, `Price per ${sym}`),
+      h("div", { class: "input" }, price = h("input", { inputmode: "decimal", placeholder: "0", "data-field": "price", value: S.orderPrice, oninput: () => update() }), h("span", { class: "unit" }, "tUSD"), stepper(h, price, "Price", "tUSD", () => ({ ...u.priceSteps(), start: bestPrice().replace(/,/g, "") })))),
     h("label", { class: "field" }, h("span", {}, "Amount"),
-      h("div", { class: "input" }, qty = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "qty", "data-field": "amount", value: prefs.get().usual.amount, oninput: () => update() }), h("span", { class: "unit" }, "ZCD"), stepper(h, qty, "Amount", "ZCD", zcdSteps))),
+      h("div", { class: "input" }, qty = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "qty", "data-field": "amount", value: id ? "" : prefs.get().usual.amount, oninput: () => update() }), h("span", { class: "unit" }, sym), stepper(h, qty, "Amount", sym, u.amtSteps))),
     bar.el,
-    market ? h("p", { class: "hint" }, "Trades right away at the best prices in the book, up to 1% from the best one. What cannot trade within that is dropped.") : [
+    market ? h("p", { class: "hint" }, "Trades right away at the best prices in the book, up to 1% from the best one. What cannot trade within that is dropped.") : stop ? end.el : [
       h("label", { class: "check" }, rest = h("input", { type: "checkbox", checked: true, "data-keep": "rest", onchange: () => { if (!rest.checked) only.checked = false; waits(); }, oninput: () => waits() }),
         h("span", {}, "Keep what does not match right away in the book", h("br"), h("span", { class: "muted small" }, "Untick to drop what does not match right away."))),
       h("label", { class: "check" }, only = h("input", { type: "checkbox", "data-keep": "only", onchange: () => { if (only.checked) rest.checked = true; waits(); } }),
@@ -1207,8 +1330,9 @@ function orderForm() {
       end.el],
     err = h("div", { class: "err" }),
     summary,
-    h("button", { class: `btn btn-lg ${buy ? "btn-buy" : "btn-sell"} mt`, type: "button", disabled: ready ? null : true, onclick: submit }, buy ? "Buy ZCD" : "Sell ZCD"),
-    h("p", { class: "hint" }, "Signed with your trading key in this browser. The operator checks the signature before matching."));
+    h("button", { class: `btn btn-lg ${buy ? "btn-buy" : "btn-sell"} mt`, type: "button", disabled: ready ? null : true, onclick: submit }, buy ? `Buy ${sym}` : `Sell ${sym}`),
+    stop ? tail = h("p", { class: "hint" }) : h("p", { class: "hint" }, "Signed with your trading key in this browser. The operator checks the signature before matching."));
+  if (stop) tells(false);
   S.refreshTicket = update;
   setTimeout(update, 0);
   return form;
@@ -1228,7 +1352,9 @@ function editOrder(o) {
     const same = localText(until) === localText(o.until || 0); // the field has no seconds
     if (Number(raw) === o.price && Number(q) === before && same) { m.close(); return; }
     // Asked before the old order is cancelled: the operator would refuse the new one.
-    if (!o.fut && !payable({ side: o.side, lots: q, price: raw }, o)) { err.textContent = tooMuch({ side: o.side, lots: q, price: raw }, others(o)); return; }
+    const want = { side: o.side, lots: q, price: raw, coin: o.coin };
+    if (!o.fut && !payable(want, o)) { err.textContent = tooMuch(want, others(o)); return; }
+    if (o.pocket && !futures.covered(o, q, raw)) { err.textContent = "The money behind this isolated position does not cover that. Cancel the order and place a new one."; return; }
     m.close();
     let gone = false;
     const stops = futures.stopsFor(o); // those that wait for what it opens
@@ -1238,7 +1364,7 @@ function editOrder(o) {
       const [st] = await api(`api/op/v1/orders?seq=${o.seq}`);
       if (!st) throw new Error("the operator did not say how much of it had traded.");
       const n = replacement(Number(q), before, o.qty - st.filled);
-      if (n) toast(`Order changed. ${await placeOrder({ side: o.side, limit: raw, qty: n, rest: true, fut: o.fut, reduce: o.reduce, until: same ? o.until : until })}`, "ok");
+      if (n) toast(`Order changed. ${await placeOrder({ side: o.side, limit: raw, qty: n, rest: true, fut: o.fut, coin: o.coin, pocket: o.pocket, reduce: o.reduce, until: same ? o.until : until })}`, "ok");
       else toast("The order traded before it could be changed, so there is no new order.", "ok");
       await futures.keepStops(o, stops, before, n);
     } catch (e) {
@@ -1263,15 +1389,15 @@ function editOrder(o) {
 // stops that protect an open position stay, unless the trader wants them gone too.
 async function cancelMany(fut, always = false) {
   const open = () => waitingOrders(loadOrders()).filter((o) => !!o.fut === fut && !o.cancelled && describe(o, String).open);
-  const protects = (o) => o.fut && o.trig && o.reduce && !!futures.positionsNow()?.some((p) => p.market === o.fut && p.pos > 0 === (o.side === 0));
+  const protects = (o) => o.fut && o.trig && o.reduce && !!futures.positionsNow()?.some((p) => p.market === o.fut && (p.pocket || 0) === (o.pocket || 0) && p.pos > 0 === (o.side === 0));
   try {
     await unlockKey(); // the orders of the trader's other devices are only known after that
-    const list = open(), stops = list.filter(protects), works = run.list().filter((p) => !p.ended && !!p.fut === fut && p.kind !== TRAIL);
+    const list = open(), stops = list.filter(protects), works = run.list().filter((p) => !p.ended && isFut(p) === fut && p.kind !== TRAIL);
     if (!list.length && !works.length) { toast("You have no orders waiting."); return; }
     let too = null;
     const n = list.length - stops.length, count = (k, what) => `${k} ${what}${k === 1 ? "" : "s"}`;
     if (!(await sure("cancelAll", "Cancel all your waiting orders?", [
-      !list.length ? null : h("p", {}, `This takes your ${fut ? "futures" : "ZCD"} orders out of the book: ${count(n, "order")}${stops.length ? `, and ${count(stops.length, "stop")} of open positions only if you say so` : ""}. What has traded already stays traded.`),
+      !list.length ? null : h("p", {}, `This takes your ${fut ? "futures" : S.cfg.coins?.length ? "spot" : "ZCD"} orders out of the book: ${count(n, "order")}${stops.length ? `, and ${count(stops.length, "stop")} of open positions only if you say so` : ""}. What has traded already stays traded.`),
       works.length ? h("p", {}, "Your orders over time and your chasing orders stop too.") : null,
       stops.length ? h("label", { class: "check" }, too = h("input", { type: "checkbox", checked: n ? null : true }), h("span", {}, "Also cancel the stop-loss and take-profit of my open positions")) : null], { confirm: "Cancel them" }, always || stops.length > 0))) return; // a stop never goes without a question
     for (const p of works) await run.stop(p.id);
@@ -1279,11 +1405,11 @@ async function cancelMany(fut, always = false) {
     const send = (path) => (body) => post(path, body);
     let gone = [];
     if (!fut || !stops.length || too.checked) {
-      const markets = fut ? [...new Set(list.map((o) => o.fut))] : [0];
+      const markets = [...new Set(list.map(marketOf))];
       for (const market of markets) gone.push(...await cancelAll({ acct, market, sign: sign(signer.signCancelAll), send: send("api/op/v1/cancels/all") }));
     } else {
       const mine = list.filter((o) => !protects(o)), parts = [];
-      for (const o of mine) parts.push({ cancel: { acct, seq: o.seq, sig: await sign(signer.signCancel)({ acct, seq: o.seq }) } });
+      for (const o of mine) { const c = { acct: acct + (o.pocket || 0), seq: o.seq }; parts.push({ cancel: { ...c, sig: await sign(signer.signCancel)(c) } }); }
       const rs = await inParts(parts, send("api/op/v1/batch"));
       gone = mine.filter((o, i) => rs[i].ok).map((o) => o.seq);
     }
@@ -1307,15 +1433,16 @@ function myOrders(fut = false) {
     } catch (e) { toast(e.message, "bad"); }
   };
   return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, fut ? "Your futures orders" : "Your orders"),
-      orders.some((o) => describe(o, String).open) || run.list().some((p) => !p.ended && !!p.fut === fut && p.kind !== TRAIL) ? h("button", { class: "btn-link small", type: "button", onclick: () => cancelMany(fut) }, "Cancel all") : null),
+      orders.some((o) => describe(o, String).open) || run.list().some((p) => !p.ended && isFut(p) === fut && p.kind !== TRAIL) ? h("button", { class: "btn-link small", type: "button", onclick: () => cancelMany(fut) }, "Cancel all") : null),
     orders.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Side"), h("th", { class: "num" }, "Price"), h("th", { class: "num" }, "Amount"), h("th", {}, "Result"), h("th", {})),
       orders.map((o) => ({ o, u: unit(o), ...describe(o, unit(o).amt, unit(o).sym) })).filter((x, i) => i < 10 || x.open || x.note).flatMap(({ o, u, result, note, open, batch }) => {
         return [h("tr", {},
           h("td", {}, h("span", { class: `tag ${o.side === 1 ? "buy" : "sell"}` }, o.side === 1 ? "Buy" : "Sell"),
-            o.trig ? h("div", { class: "muted small" }, !o.reduce ? "Stop order" : kindOf(o) === LOSS ? (o.by ? "Trailing stop" : "Stop-loss") : "Take-profit") : o.by ? h("div", { class: "muted small" }, "Chase") : o.reduce && !o.market ? h("div", { class: "muted small" }, "Reduce only") : null),
-          h("td", { class: "num" }, o.market ? h("div", { "data-say": "Market order" }, "Market") : o.trig ? h("div", {}, `${o.below ? "at or below" : "at or above"} ${u.price(o.trig)}`) : null,
-            h("div", { class: o.market || o.trig ? "muted small" : "" }, `${o.market || o.trig ? "worst " : ""}${u.price(o.price)}`)), h("td", { class: "num" }, fut ? `${u.amt(o.qty)} ${u.sym}` : u.amt(o.qty)),
+            o.trig ? h("div", { class: "muted small" }, !o.reduce ? "Stop order" : kindOf(o) === LOSS ? (o.by ? "Trailing stop" : "Stop-loss") : "Take-profit") : o.by ? h("div", { class: "muted small" }, "Chase") : o.reduce && !o.market ? h("div", { class: "muted small" }, "Reduce only") : null,
+            o.pocket ? h("div", { class: "muted small" }, "Isolated") : null),
+          h("td", { class: "num" }, o.trig ? h("div", {}, `${o.below ? "at or below" : "at or above"} ${trigUnit(o).price(o.trig)}`) : o.market ? h("div", { "data-say": "Market order" }, "Market") : null,
+            h("div", { class: o.market || o.trig ? "muted small" : "" }, `${o.market || o.trig ? "worst " : ""}${u.price(o.price)}`)), h("td", { class: "num" }, fut || S.cfg.coins?.length ? `${u.amt(o.qty)} ${u.sym}` : u.amt(o.qty)),
           h("td", { class: "small" }, result, batch ? h("div", { class: "muted" }, `batch #${batch}`) : null, open && o.until ? h("div", { class: "muted" }, `until ${fmt.when(o.until)}`) : null),
           h("td", {}, open ? [o.trig || o.by ? null : h("button", { class: "btn-link small", type: "button", onclick: () => editOrder(o) }, "Edit"), " ",
             h("button", { class: "btn-link small", type: "button", onclick: () => cancel(o) }, "Cancel")] : null)),
@@ -1333,7 +1460,7 @@ const smallest = async () => {
   if (least === null) try { least = (await api("api/op/v1/limits")).small?.order ?? 0; } catch { /* asked again */ }
   return least ?? 1_000_000;
 };
-const run = runner({ store: localStorage, locks: navigator.locks, words,
+const run = runner({ store: localStorage, locks: navigator.locks, words: (reason, p) => { const o = p && { ...p, fut: 0, ...named(S.cfg, p.fut) }; return words(reason, o, o && unit(o).sym); },
   place: () => (S.account?.found ? `zycord.program.${S.cfg.vault}.${S.account.index}` : null), open: () => !!S.key && !!S.account?.inTree,
   tell: ({ p, good }) => { const text = advanced.told(p); toast(text, good ? "ok" : "bad"); alerts.tell(good ? "good" : "bad", text, "orders"); },
   x: {
@@ -1344,14 +1471,14 @@ const run = runner({ store: localStorage, locks: navigator.locks, words,
     find: async ({ body, kept }) => {
       listedAt = 0;
       await refreshElsewhere();
-      return loadOrders().find((o) => o.elsewhere && o.side === kept.side && o.price === kept.price && o.qty === kept.qty && (o.fut || 0) === body.market && (o.trig || 0) === (body.trig || 0)) || null;
+      return loadOrders().find((o) => o.elsewhere && o.side === kept.side && o.price === kept.price && o.qty === kept.qty && marketOf(o) === body.market && (o.pocket || 0) === placeOf(body.acct) && (o.trig || 0) === (body.trig || 0)) || null;
     },
     book: (market) => api(`api/op/v1/book/${market}`),
-    mark: (market) => futures.marketsNow()?.find((m) => m.id === market)?.mark || null,
-    pos: (market) => { const list = futures.positionsNow(); return list ? list.find((p) => p.market === market)?.pos || 0 : null; },
+    mark: markOf,
+    pos: (market, pocket = 0) => { const list = futures.positionsNow(); return list ? list.find((p) => p.market === market && (p.pocket || 0) === pocket)?.pos || 0 : null; },
     least: smallest,
   } });
-const advanced = advancedOrders({ h, toast, run, sure, clock, unitOf: (fut) => unit({ fut }), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw() });
+const advanced = advancedOrders({ h, toast, run, sure, clock, unitOf: (market) => unit(named(S.cfg, market)), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw() });
 const programs = () => advanced.card(!!S.key);
 
 const convert = convertPage({ h, S, coins, tusd, needAccount, rows: () => wallet.rows(), book: () => S.book, refreshBook, least: () => least ?? 0, ask, modal, waiting, unlock: unlockKey, unopened: notOpened, place: sendOne, draw: () => draw() });
@@ -1360,37 +1487,48 @@ addEventListener("beforeunload", (e) => { if (run.running().length && S.key) e.p
 
 // ---------------------------------------------------------------- futures
 
-const futures = futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, api, post, toast, sure, currency: money, draw: () => draw(), needAccount, placeOrder, myOrders, modal, cancelOrder, redraw, alerts, phone, prefs, mine, bar: (...x) => info.bar(...x), loadOrders: () => (S.account?.found ? loadOrders() : []) });
+// move brings dollars of the account to a pocket of its own or back (isolated.js). back: the exchange may return what is
+// left once the pocket is done.
+async function move({ pocket, amount, out = false, back = false }) {
+  const key = await unlockKey(), acct = S.account.index;
+  const rc = await sendMove({ nonce: async () => (await api(`api/op/v1/nonce/${acct}`)).next,
+    sign: async (nonce) => { const m = { acct, pocket, amount: Number(amount), out, back, nonce }; return { ...m, sig: (await signer.signMove(key, S.cfg.chainId, S.cfg.vault, m)).sig }; },
+    post: (body) => post("api/op/v1/moves", body), wait: (ms) => new Promise((r) => setTimeout(r, ms)) });
+  if (!rc.ok) throw new Error(`The money was not moved: ${words(rc.reason)}.`);
+  return rc;
+}
+
+const futures = futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, api, post, toast, sure, currency: money, draw: () => draw(), needAccount, placeOrder, myOrders, modal, cancelOrder, redraw, alerts, phone, prefs, mine, bar: (...x) => info.bar(...x), move, loadOrders: () => (S.account?.found ? loadOrders() : []) });
 views.futures = futures.view;
 
-const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts, phone, unitOf: (m) => unit({ fut: m }),
-  pick: (m) => { if (m) futures.choose(m); location.hash = m ? "#/futures" : "#/trade"; } });
+const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts, phone, unitOf: (m) => unit(named(S.cfg, m)),
+  pick: (m) => { const fut = !!named(S.cfg, m).fut; if (fut) futures.choose(m); else chooseCoin(m); location.hash = fut ? "#/futures" : "#/trade"; } });
 
 // ---------------------------------------------------------------- funds
 
-const wallet = walletPage({ h, S, coins, tusd, needAccount, currency: money, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts, ownCard: () => own.card() });
+const wallet = walletPage({ h, S, assets, worthOf, tusd, needAccount, currency: money, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts, ownCard: () => own.card() });
 views.wallet = wallet.view;
 views.phone = phone.view;
 
-// sendWithdrawal signs a withdrawal of `v` units of one coin, sends it and keeps it.
+// sendWithdrawal signs a withdrawal of `v` units of one asset, sends it and keeps it. A coin's are lots.
 async function sendWithdrawal(asset, v) {
   const key = await unlockKey(), acct = S.account.index;
   const { next } = await api(`api/op/v1/nonce/${acct}`);
-  const w = { acct, base: asset === 0 ? Number(v) : 0, quote: asset === 0 ? 0 : Number(v), nonce: next };
+  const w = { acct, base: asset === 1 ? 0 : Number(v), quote: asset === 1 ? Number(v) : 0, ...(asset > 1 ? { coin: asset - 1 } : {}), nonce: next };
   const { sig } = await signer.signWithdrawal(key, S.cfg.chainId, S.cfg.vault, w);
   const rc = await post("api/op/v1/withdrawals", { ...w, sig });
-  if (!rc.ok) throw new Error(`Withdrawal refused: ${rc.reason}`);
+  if (!rc.ok) throw new Error(`Withdrawal refused: ${words(rc.reason)}`);
   saveWithdrawals([...loadWithdrawals(acct), { ...withdrawalRecord(w, rc), at: Math.floor(Date.now() / 1000) }], acct);
   return { w, rc };
 }
 
 views.funds = () => {
   const a = S.account;
-  const dc = coins()[S.depositAsset], wc = coins()[S.withdrawAsset];
-  const mine = a?.wallet ? [a.wallet.base, a.wallet.quote] : null; // the sandbox wallet
-  const rows = a?.found ? wallet.rows() : null;
-  const units = (asset, v) => fmt.fromUnits(v, coins()[asset].decimals);
-  const plain = (asset, v) => fmt.fromUnits(v, coins()[asset].decimals, 0).replace(/,/g, "");
+  const dc = assetOf(S.depositAsset), wc = assetOf(S.withdrawAsset);
+  const mine = a?.wallet ? (asset) => (asset === 0 ? a.wallet.base : asset === 1 ? a.wallet.quote : lotsIn(a.walletCoins, asset - 1)) : null; // the sandbox wallet
+  const rows = a?.found ? wallet.rows() : null, rowOf = (asset) => rows?.find((r) => r.asset === asset);
+  const units = (asset, v) => fmt.fromUnits(v, assetOf(asset).decimals);
+  const plain = (asset, v) => fmt.fromUnits(v, assetOf(asset).decimals, 0).replace(/,/g, "");
   const useAll = (input, asset, v) => (BigInt(v) > 0n ? h("button", { class: "btn-link", type: "button", onclick: () => { input.value = plain(asset, v); } }, "Use all") : null);
   let amt, err;
   const deposit = async () => {
@@ -1398,7 +1536,7 @@ views.funds = () => {
     if (!v || v === 0n) { err.textContent = "Enter an amount."; return; }
     try {
       if (!(await ask(`Deposit ${amt.value} ${sym}?`, [h("p", {}, `Your wallet sends ${amt.value} ${sym} to the exchange vault for account #${a.index}. It shows in your balance once the next batch includes it.`)], { confirm: "Deposit" }))) return;
-      await act(S.depositAsset === 0 ? "deposit" : "deposit-token", { index: a.index, amount: v.toString() }, `Deposit ${sym}`, "");
+      await act(dc.market ? "deposit-coin" : S.depositAsset === 0 ? "deposit" : "deposit-token", { index: a.index, ...(dc.market ? { market: dc.market } : {}), amount: v.toString() }, `Deposit ${sym}`, "");
       toast("Deposit sent. It counts once the next batch includes it.", "ok");
       amt.value = "";
       await Promise.all([refreshAccount(), refreshMoves()]);
@@ -1408,9 +1546,9 @@ views.funds = () => {
   const spendable = () => { const m = futures.money(); return m?.open ? m.free : BigInt(a.balance.quote); };
   let wa, werr;
   const withdraw = async () => {
-    const v = fmt.toUnits(wa.value, wc.decimals), first = S.withdrawAsset === 0;
+    const v = fmt.toUnits(wa.value, wc.decimals);
     if (!v || v === 0n) { werr.textContent = "Enter an amount."; return; }
-    if (v > (first ? BigInt(a.balance.base) : spendable())) { werr.textContent = "That is more than your available balance."; return; }
+    if (v > (wc.market ? lotsIn(a.coins, wc.market) : S.withdrawAsset === 0 ? BigInt(a.balance.base) : spendable())) { werr.textContent = "That is more than your available balance."; return; }
     try {
       if (!(await ask(`Withdraw ${wa.value} ${wc.symbol} to your wallet?`, [h("p", {}, "The exchange pays this to your account's owner wallet with the next batch. It always goes to your own wallet, never anywhere else."),
         h("dl", { class: "kv" }, h("dt", {}, wc.symbol), h("dd", {}, units(S.withdrawAsset, v)))], { confirm: "Withdraw" }))) return;
@@ -1421,28 +1559,30 @@ views.funds = () => {
     } catch (e) { toast(e.message, "bad"); }
   };
   const blocked = needAccount();
-  const free = rows?.[S.withdrawAsset];
+  const free = rowOf(S.withdrawAsset);
   return h("div", {},
     h("h1", {}, "Deposit & withdraw"),
-    h("p", { class: "lead" }, "Move test ZCD and tUSD between your wallet and your exchange account."),
+    h("p", { class: "lead" }, S.cfg.coins?.length ? "Move test coins between your wallet and your exchange account." : "Move test ZCD and tUSD between your wallet and your exchange account."),
     blocked, vaults.notice(),
     a?.round !== undefined ? null : h("div", { class: "grid g2 mt" },
       h("div", { class: "card" }, h("h2", {}, "Deposit"),
         h("label", { class: "field" }, h("span", {}, "Coin"),
-          wallet.coinSelect("Coin to deposit", S.depositAsset, (i) => (mine ? `${S.veil(units(i, mine[i]))} in your wallet` : ""), (i) => { S.depositAsset = i; amt.value = ""; draw(true); })),
+          wallet.coinSelect("Coin to deposit", S.depositAsset, (i) => (mine ? `${S.veil(units(i, mine(i)))} in your wallet` : ""), (i) => { S.depositAsset = i; amt.value = ""; draw(true); })),
         live() ? h("p", { class: "muted small" }, "Pay in from the wallet that opened this account. The vault refuses money from any other.") : null,
         h("label", { class: "field" }, h("span", {}, "Amount"),
-          h("div", { class: "input" }, amt = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "dep" }), h("span", { class: "unit" }, dc.symbol), stepper(h, amt, "Amount", dc.symbol, moneySteps(S.depositAsset === 0)))),
-        mine ? h("p", { class: "hint" }, `Your sandbox wallet holds ${S.veil(units(S.depositAsset, mine[S.depositAsset]))} ${dc.symbol}. `, useAll(amt, S.depositAsset, mine[S.depositAsset])) : null,
+          h("div", { class: "input" }, amt = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "dep" }), h("span", { class: "unit" }, dc.symbol), stepper(h, amt, "Amount", dc.symbol, moneySteps(S.depositAsset)))),
+        mine ? h("p", { class: "hint" }, `Your sandbox wallet holds ${S.veil(units(S.depositAsset, mine(S.depositAsset)))} ${dc.symbol}. `, useAll(amt, S.depositAsset, mine(S.depositAsset))) : null,
         err = h("div", { class: "err" }),
         h("button", { class: "btn btn-lg", type: "button", disabled: a?.found && !blocked ? null : true, onclick: deposit }, "Deposit"),
+        live() && dc.market ? h("p", { class: "hint" }, `First ${dc.symbol} deposit from this wallet? `,
+          h("button", { class: "btn-link", type: "button", onclick: () => act("approve-coin", { market: dc.market }, `Allow ${dc.symbol} deposits`, "").then(() => toast(`${dc.symbol} deposits allowed.`, "ok"), (e) => toast(e.message, "bad")) }, `Allow ${dc.symbol} deposits`), " once first.") : null,
         live() && S.depositAsset === 1 ? h("p", { class: "hint" }, "First tUSD deposit from this wallet? ",
           h("button", { class: "btn-link", type: "button", onclick: () => act("approve", {}, "Allow tUSD deposits", "").then(() => toast("tUSD deposits allowed.", "ok"), (e) => toast(e.message, "bad")) }, "Allow tUSD deposits"), " once first.") : null),
       h("div", { class: "card" }, h("h2", {}, "Withdraw"),
         h("label", { class: "field" }, h("span", {}, "Coin"),
-          wallet.coinSelect("Coin to withdraw", S.withdrawAsset, (i) => (rows ? `${S.veil(units(i, rows[i].free))} available` : ""), (i) => { S.withdrawAsset = i; wa.value = ""; draw(true); })),
+          wallet.coinSelect("Coin to withdraw", S.withdrawAsset, (i) => (rows ? `${S.veil(units(i, rowOf(i).free))} available` : ""), (i) => { S.withdrawAsset = i; wa.value = ""; draw(true); })),
         h("label", { class: "field" }, h("span", {}, "Amount"),
-          h("div", { class: "input" }, wa = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "wd" }), h("span", { class: "unit" }, wc.symbol), stepper(h, wa, "Amount", wc.symbol, moneySteps(S.withdrawAsset === 0)))),
+          h("div", { class: "input" }, wa = h("input", { inputmode: "decimal", placeholder: "0.00", "data-keep": "wd" }), h("span", { class: "unit" }, wc.symbol), stepper(h, wa, "Amount", wc.symbol, moneySteps(S.withdrawAsset)))),
         free ? h("p", { class: "hint" }, `Available: ${S.veil(units(S.withdrawAsset, free.free))} ${wc.symbol}. `, useAll(wa, S.withdrawAsset, free.free),
           free.orders ? ` Another ${S.veil(units(S.withdrawAsset, free.orders))} is set aside for your open orders.` : "") : null,
         werr = h("div", { class: "err" }),
@@ -1451,7 +1591,7 @@ views.funds = () => {
     bridge.card(),
     h("div", { class: "card mt" }, h("div", { class: "card-head" }, h("h2", {}, "Your account"), h("a", { href: "#/wallet" }, "Open your wallet")), balanceCards(),
       a?.found ? h("p", { class: "hint" }, `Balances as of batch #${a.balanceAt}. Amounts arriving are deposits the next batch will credit.`) : null,
-      (a?.late || []).map((l) => h("div", { class: "note warn" }, h("div", {}, h("b", {}, `${[l.base ? `${S.veil(zcd(l.base))} ZCD` : "", l.quote ? `${S.veil(tusd(l.quote))} tUSD` : ""].filter(Boolean).join(" and ")} is on its way to your wallet. `),
+      (a?.late || []).map((l) => h("div", { class: "note warn" }, h("div", {}, h("b", {}, `${[l.base ? `${S.veil(zcd(l.base))} ZCD` : "", l.quote ? `${S.veil(tusd(l.quote))} tUSD` : "", ...(l.coins || []).map((c) => S.veil(coinText(c.market, c.lots)))].filter(Boolean).join(" and ")} is on its way to your wallet. `),
         `It went over the exchange's daily limit, so the vault keeps it for you until ${fmt.when(l.from)}. Then it is paid by itself.`)))),
     wallet.movesCard(5));
 };
@@ -1543,10 +1683,10 @@ views.accounts = accounts.view;
 const vaults = sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, live, accounts, openKey, seal, generate, switchTo: useAccount, ownWallet: () => own.on() });
 views.vaults = vaults.view;
 
-const check = checkPage({ h, S, api, draw: () => draw(true), toast, coins, live, contracts });
+const check = checkPage({ h, S, api, draw: () => draw(true), toast, assets, live, contracts });
 views.check = check.view;
 
-const own = passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, coins, seal: ks.seal, keep: accounts, phrase,
+const own = passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, assets, seal: ks.seal, keep: accounts, phrase,
   signedIn: async (box, key) => { keepBox(box); S.key = key; await refreshAccount(); draw(); },
   signedOut: (gone) => {
     accounts.letGo(gone);
@@ -1752,7 +1892,7 @@ function draw(soft = false) {
   if (S.route !== lastRoute) { window.scrollTo(0, 0); view.focus({ preventScroll: true }); lastRoute = S.route; if (part) $(part)?.scrollIntoView(); } // #/wallet/download
   else if (Math.abs(window.scrollY - y) >= 1) window.scrollTo(0, y); // only if it moved: scrollTo ends a scroll that is under way
   renderChrome();
-  feed.follow(S.route === "trade" || S.route === "convert" ? 0 : S.route === "futures" ? futures.market() : null);
+  feed.follow(S.route === "trade" ? S.spot : S.route === "convert" ? 0 : S.route === "futures" ? futures.market() : null);
 }
 
 async function main() {

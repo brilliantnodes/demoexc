@@ -40,10 +40,10 @@ export const replacement = (want, before, now) => Math.max(0, want - (before - n
 
 // needs is what a new spot order of `lots` at `price` takes from the balance (own), and what the
 // trader's other `orders` waiting on that side already take (waiting): tUSD with the highest fee
-// for a buy, ZCD for a sale.
-export function needs(orders, { side, lots, price }, { lot, fee, den }) {
+// for a buy, the coin for a sale (`coin` is its market, none for ZCD). A stop order takes nothing before its price is there.
+export function needs(orders, { side, lots, price, coin }, { lot, fee, den }) {
   const cost = (q, p) => (side === 1 ? BigInt(q) * BigInt(p) + (BigInt(q) * BigInt(p) * BigInt(fee)) / BigInt(den) : BigInt(q) * BigInt(lot));
-  const waiting = orders.filter((o) => !o.fut && o.side === side && o.ok && o.rested && !o.cancelled && !o.voided && (!o.book || o.book.state === "resting"));
+  const waiting = orders.filter((o) => !o.fut && o.side === side && (side === 1 || (o.coin || 0) === (coin || 0)) && o.ok && o.rested && !o.cancelled && !o.voided && (o.book ? o.book.state === "resting" : !o.trig));
   return { own: cost(lots, price), waiting: waiting.reduce((t, o) => t + cost(left(o), o.price), 0n) };
 }
 

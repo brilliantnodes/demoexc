@@ -27,8 +27,9 @@ const USED = /^order number \d+ is used up/;
 //   place   where an account's programs are kept (a name), null if there is no account
 //   open    whether the trading key is unlocked
 //   x       the exchange: sign(order) gives a body, send(body) its receipt, cancel(seq) a receipt,
-//           state(seq) what became of an order or null, find(body) a waiting order like it or null, book(market), mark(market), pos(market) (null: not known), least()
-//   words   puts a refusal in a trader's words
+//           state(seq) what became of an order or null, find(body) a waiting order like it or null, book(market), mark(market),
+//           pos(market, pocket) (null: not known), least()
+//   words   puts a refusal of a program's order in a trader's words
 //   tell    is told { p, good } when one ends or needs the trader
 export function runner({ store, locks, clock = Date.now, rnd = Math.random, place, open, x, words, tell }) {
   const held = new Map(); // id: gives the lock back
@@ -84,8 +85,8 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
     delete p.pending;
     save(p);
     if (rc.ok) return rc;
-    if (SOON.some((re) => re.test(rc.reason || ""))) throw new Error(words(rc.reason));
-    throw new Refused(`The exchange refused its order: ${words(rc.reason)}.`);
+    if (SOON.some((re) => re.test(rc.reason || ""))) throw new Error(words(rc.reason, p));
+    throw new Refused(`The exchange refused its order: ${words(rc.reason, p)}.`);
   }
 
   const left = (p) => p.qty - p.done;
@@ -157,7 +158,7 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
         drop();
         if (moving) return;
         if (st.reason === BY_OWNER) return ends(p, STOPPED, "You cancelled its order.");
-        throw new Refused(`Its order was removed from the book: ${words(st.reason)}.`);
+        throw new Refused(`Its order was removed from the book: ${words(st.reason, p)}.`);
       }
     }
     const book = await ask(p, "book", p.fut), own = p.seq ? { price: p.price, left: left(p) } : null;
@@ -182,7 +183,7 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
   }
 
   async function trail(p) {
-    const pos = x.pos(p.fut), mark = x.mark(p.fut);
+    const pos = x.pos(p.fut, p.pocket), mark = x.mark(p.fut);
     if (pos === null || !mark) return;
     if (!pos || pos > 0 !== p.pos > 0) {
       p.gone = (p.gone || 0) + 1;
@@ -209,7 +210,7 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
     p.peak = Number(to.peak);
     if (p.seq && Number(to.trig) === p.trig && qty === p.on) return;
     p.sending = { trig: Number(to.trig), on: qty };
-    const rc = await send(p, stopOrder({ pos, kind: LOSS, trig: to.trig, qty, fut: p.fut }));
+    const rc = await send(p, stopOrder({ pos, kind: LOSS, trig: to.trig, qty, fut: p.fut, pocket: p.pocket }));
     if (p.seq) p.old.push(p.seq);
     Object.assign(p, { seq: rc.seq, ...p.sending });
     save(p);

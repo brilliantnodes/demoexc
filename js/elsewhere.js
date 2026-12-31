@@ -2,15 +2,17 @@
 // the operator lists what the account has waiting to whoever signs with its trading key
 // (specs/operator-v0.8.md). This puts the two together.
 
+import { marketOf } from "./coins.js";
 import { endOf } from "./enddate.js";
+import { placeOf } from "./isolated.js";
 
 const KEEP = 50;
 const PARTS = 10; // finished ones of advanced orders (runner.js): one of those sends up to 120
 const SKEW = 60; // seconds this page's clock may be off before it signs with the operator's
 
 // adopt adds the waiting orders this browser does not know to `orders`, in the order they were
-// placed, and returns the ones it added.
-export function adopt(orders, listed) {
+// placed, and returns the ones it added. name(market) is what an order there carries (coins.js named).
+export function adopt(orders, listed, name = (market) => (market ? { fut: market } : {})) {
   const added = [];
   for (const w of listed || []) {
     // Numbers start afresh when an operator does, so only the latest run of rising ones counts.
@@ -27,15 +29,15 @@ export function adopt(orders, listed) {
     }
     if (known) continue;
     const o = { seq: w.seq, ok: true, rested: true, side: w.side, price: w.limit, qty: w.qty, batch: w.batch, elsewhere: true,
-      book: { state: w.held ? "held" : "resting", filled: w.filled }, ...(w.market ? { fut: w.market } : {}),
-      ...(w.trig ? { trig: w.trig, below: !!w.below } : {}), ...(w.reduce ? { reduce: true } : {}), ...(endOf(w.expiry) ? { until: endOf(w.expiry) } : {}) };
+      book: { state: w.held ? "held" : "resting", filled: w.filled }, ...name(w.market), ...(placeOf(w.acct || 0) ? { pocket: placeOf(w.acct) } : {}),
+      ...(w.trig ? { trig: w.trig, below: !!w.below, ...(w.trigMkt ? { trigMkt: w.trigMkt } : {}) } : {}), ...(w.reduce ? { reduce: true } : {}), ...(endOf(w.expiry) ? { until: endOf(w.expiry) } : {}) };
     orders.splice(i, 0, o);
     added.push(o);
   }
   return added;
 }
 
-const same = (o, w) => o.side === w.side && o.price === w.limit && o.qty === w.qty && (o.fut || 0) === w.market;
+const same = (o, w) => o.side === w.side && o.price === w.limit && o.qty === w.qty && marketOf(o) === w.market && (o.pocket || 0) === placeOf(w.acct || 0);
 
 // keep is what the browser stores: the last orders, and every older one that may still trade.
 export function keep(orders) {

@@ -12,12 +12,12 @@ const ROOM = { [LOSS]: 500n, [PROFIT]: 100n };
 const falls = (pos, kind) => (pos > 0n) === (kind === LOSS);
 
 // stopOrder is the order that closes `qty` of position `pos` once the price is at `trig`.
-export function stopOrder({ pos, kind, trig, qty, fut }) {
+export function stopOrder({ pos, kind, trig, qty, fut, pocket }) {
   pos = BigInt(pos);
   const side = pos > 0n ? 0 : 1;
   const room = (BigInt(trig) * ROOM[kind]) / 10000n;
   const limit = side === 0 ? BigInt(trig) - room : BigInt(trig) + room;
-  return { fut, side, limit: limit > 0n ? limit : 1n, qty: BigInt(qty), rest: true, reduce: true, trig: BigInt(trig), below: falls(pos, kind) };
+  return { fut, side, limit: limit > 0n ? limit : 1n, qty: BigInt(qty), rest: true, reduce: true, trig: BigInt(trig), below: falls(pos, kind), ...(pocket ? { pocket } : {}) };
 }
 
 // wrong says what is the matter with a trigger price, "" if nothing is. `mark` is the price now, or the one at
@@ -36,10 +36,10 @@ const open = (o) => !!o.trig && o.ok && !o.cancelled && !o.voided && (!o.book ||
 // kindOf says which of the two an order is.
 export const kindOf = (o) => ((o.side === 0) === !!o.below ? LOSS : PROFIT);
 
-// stopsOf are the trader's waiting stops for a position in `market`, those next to trade first.
-export function stopsOf(orders, market, pos) {
+// stopsOf are the trader's waiting stops for a position in `market` (an isolated one: in its pocket), those next to trade first.
+export function stopsOf(orders, market, pos, pocket = 0) {
   const side = pos > 0 ? 0 : 1;
-  return orders.filter((o) => open(o) && o.fut === market && o.side === side && o.reduce)
+  return orders.filter((o) => open(o) && o.fut === market && (o.pocket || 0) === pocket && o.side === side && o.reduce)
     .map((o) => ({ o, kind: kindOf(o) }))
     .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === LOSS ? -1 : 1) || (a.o.below ? b.o.trig - a.o.trig : a.o.trig - b.o.trig));
 }

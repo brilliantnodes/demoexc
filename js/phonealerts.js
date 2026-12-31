@@ -81,8 +81,11 @@ export function phoneAlerts({ h, S, post, modal, toast, prefs, book, unlock, sig
   const said = (sub) => { const { endpoint, keys: { p256dh, auth } } = sub.toJSON(); return { sub: { endpoint, keys: { p256dh, auth } }, name: device(nav), lang: prefs.get().lang, want: A.want }; };
   const own = (change = {}) => post("api/alerts/device", { endpoint: A.sub.endpoint, ...change });
 
-  // begin finds out whether this browser still gets alerts, and says so if it should and does not.
-  async function begin() {
+  // begin finds out whether this browser still gets alerts, and says so if it should and does not. Whoever needs to know
+  // it waits for begin, which asks once.
+  let begun = null;
+  const begin = () => (begun ||= findOut());
+  async function findOut() {
     if (!offered()) return;
     nav.serviceWorker?.addEventListener("message", (e) => { if (/^#\/[a-z]+$/.test(e.data?.go)) win.location.hash = e.data.go; });
     win.addEventListener("zycord-settings", () => { if (A.sub && A.lang !== prefs.get().lang) { A.lang = prefs.get().lang; own({ lang: A.lang }).catch(() => {}); } });
@@ -189,6 +192,7 @@ export function phoneAlerts({ h, S, post, modal, toast, prefs, book, unlock, sig
   const open = () => { A.state = null; return show(); }; // what other devices did meanwhile is asked for anew
   async function show(err = "") {
     const me = shown = {};
+    await begin(); // else a window opened early would say for good that this device gets no alerts
     if (S.key && acct() !== null && !state()) await ask({ do: "list" }).catch((e) => { err ||= e.message; });
     const mine = await id();
     if (shown !== me) return;
