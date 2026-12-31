@@ -1,0 +1,18 @@
+/* Automatic trading: the forms, its rows on the card of the orders at work, and the notice about missed purchases. */
+#ticket #autoKinds button { font-size: 14px; }
+#ticket .end-date.field { margin-top: -6px; }
+#onlyOpen .small { margin-top: 6px; }
+#gridRisk, #onlyOpen { margin-bottom: 14px; }
+#openAgain { display: block; margin-top: 12px; }
+#openAgain[hidden] { display: none; }
+.grid-kv dd.gain { color: var(--ok-ink); }
+.grid-kv dd.loss { color: var(--bad-ink); }
+.program .missed { display: block; }
+.missed .links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; }
+.missed .btn-link, #autoAlert .btn-link { color: inherit; font-weight: 700; text-decoration: underline; }
+#autoAlert .note + .note { margin-top: 10px; }
+.grid-kv { max-width: 520px; }
+/* Five choices in a row are too many for a phone. */
+@media (max-width: 430px) {
+  #ticket .seg.many:has(> :nth-child(5)), #futuresTicket .seg.many:has(> :nth-child(5)) { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

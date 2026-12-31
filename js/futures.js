@@ -35,6 +35,7 @@ export const contracts = (m) => ({
   amtSteps: () => ({ by: one(m.amountDecimals), dec: m.amountDecimals }), // 0.1 BTC would be a big step
 });
 const one = (dec) => fmt.fromUnits(1, dec, 0);
+const FRESH = 20_000; // ms: the page reads them every 3 seconds
 
 // futuresPage builds the page out of what app.js hands it.
 export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, api, post, toast, sure, currency, draw, needAccount, placeOrder, myOrders, modal, move, cancelOrder, loadOrders, redraw, alerts, phone, bar, prefs, mine }) {
@@ -74,8 +75,8 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
     if (shown) chart.refresh();
     const [data, book] = await Promise.all([api(`api/futures${key}`).catch(() => null),
       shown ? api(`api/op/v1/book/${want}`).catch(() => null) : null]);
-    if (data) { F.data = data; tellClosings(); }
-    if (book && want === F.market) depth.whole(F.book = book);
+    if (data) { F.data = data; F.at = Date.now(); tellClosings(); }
+    if (book && want === F.market) depth.whole(F.book = { ...book, readAt: Date.now() });
   }
 
   // forget drops what is one account's, before the page changes to another.
@@ -385,7 +386,7 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
       err = h("div", { class: "err" }),
       sum,
       h("button", { class: `btn btn-lg ${buy ? "btn-buy" : "btn-sell"} mt`, type: "button", disabled: ready ? null : true, onclick: submit }, reduce ? `Reduce ${long(1 - F.side)}` : `Open ${long(F.side)}`),
-      h("p", { class: "hint", id: "marginSays" }, isolated ? "Only the money you put into this trade stands behind it. You cannot lose more than that, and the rest of your tUSD stays out of it. The exchange closes it sooner than a position that shares your whole margin." :
+      h("p", { class: "hint", id: "marginSays", "data-both": "" }, isolated ? "Only the money you put into this trade stands behind it. You cannot lose more than that, and the rest of your tUSD stays out of it. The exchange closes it sooner than a position that shares your whole margin." :
         "All your tUSD stands behind all your positions, so a loss can take more than you put into this one trade. ZCD does not count as margin."),
       h("p", { class: "hint" }, `Longs and shorts also pay each other a small funding rate over time. It is counted in your tUSD, not in a position's gain or loss.${S.cfg.mode === "sandbox" ? " In this test version the rate is made up." : ""}`));
     S.refreshTicket = update;
@@ -412,7 +413,7 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
       place: placeMany, done: () => { refresh().then(() => draw()); } });
     S.refreshTicket = update;
     setTimeout(update, 0);
-    return h("div", { class: "card", id: "futuresTicket" }, head, isolated ? h("p", { class: "hint" }, "With isolated margin this is the only advanced order. The others work with shared margin.") : null, el);
+    return h("div", { class: "card", id: "futuresTicket" }, head, isolated ? h("p", { class: "hint" }, "With isolated margin there are only these two. The other advanced orders work with shared margin.") : null, el);
   }
 
   // stopField is an input for a trigger price; its value is the text typed.
@@ -483,7 +484,7 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
       h("p", { class: "muted small" }, `Your ${veil(u.amt(Math.abs(p.pos)))} ${u.sym} were opened at ${p.entry ? u.price(p.entry) : "–"} tUSD, the price now is ${u.price(quotes().get(p.market).mark)} tUSD.`),
       fields[LOSS] = stopField(u, "Stop-loss: close it if the price gets this bad", first(LOSS)),
       fields[PROFIT] = stopField(u, "Take-profit: close it if the price gets this good", first(PROFIT)),
-      h("p", { class: "hint" }, "Leave a field empty for none. At that price the position is closed against the best offers in the book, a stop-loss at up to 5% beyond it and a take-profit at up to 1%. In a very fast market the price can jump past that: then the order waits in the book, and the position stays open."),
+      h("p", { class: "hint" }, "Leave a field empty for none. At that price the position is closed against the best offers in the book, a stop-loss at most 5% worse than it and a take-profit at most 1% worse. In a very fast market the price can jump past that: then the order waits in the book, and the position stays open."),
       err = h("div", { class: "err" }),
       h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => box.close() }, "Leave it as it is"),
         go = h("button", { class: "btn", type: "button", onclick: save }, "Save")));
@@ -638,6 +639,7 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
         x?.waiting ? row("Of that, needed by your waiting orders", x.waiting < x.free ? x.waiting : x.free) : null),
       l !== null && l !== undefined && l !== false ? h("div", { class: `note ${low ? "warn" : "info"} mt` }, h("div", {}, "Your tUSD is ", h("b", {}, fmt.pct(l, 10000n).replace(/(\.\d)\d*%/, "$1%")),
         ` of what your positions are worth. Below ${fmt.pct(mm, 10000)} the exchange starts closing them.`)) : null,
+      h("p", { class: "mt" }, h("a", { href: "#/whatif", class: "small" }, "What if the prices move?")),
       x && phone.offered() && !phone.on() ? h("p", { class: "mt" }, h("button", { class: "btn-link small", type: "button", onclick: () => phone.open() }, "Warn me on my phone when it runs low")) : null);
   }
 
@@ -661,6 +663,13 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
       const [p] = k.positions;
       return { pocket: k.pocket, m: marginOf(k, quotes()), name: `${contracts(byId(p.market)).sym} ${p.pos > 0n ? "long" : "short"}` };
     }).filter((x) => x.m)];
+  }
+
+  // look is what a rule goes by (rules.js): the prices and the margin of the account, or of an isolated position. null if they
+  // were not read just now, or are those of the last published batch.
+  function look(pocket = 0) {
+    if (!F.data?.account || F.data.old || Math.abs(Date.now() - F.at) > FRESH) return null;
+    return { at: F.at, price: (id) => F.data.markets.find((m) => m.id === id)?.mark || null, margin: margins().find((k) => k.pocket === pocket)?.m || null };
   }
 
   // messages lists what the compliance desk has sent to this account, if there is a desk.
@@ -721,14 +730,17 @@ export function futuresPage({ h, clock, advanced, programs, placeMany, S, tusd, 
   function tell(name, data) {
     if (name === "trades") chart.tell(data.market, data.trades);
     else if (data.market === F.market) {
-      F.book = data;
+      F.book = { ...data, readAt: Date.now() };
       depth.tell(data);
       redraw("futuresBook", () => bookCard(now(), contracts(now())));
     }
   }
 
+  // standing is what the "What if" lab reckons with (whatifpage.js).
+  const standing = () => ({ markets: F.data?.markets, account: !!F.data?.account, shared: account(), pockets: pockets() });
+
   // set changes the order form from outside: a keyboard shortcut.
   const set = (c) => { Object.assign(F, c); draw(); };
 
-  return { held: () => panels.held(), usual, set, choose, lines, marketsNow: () => F.data?.markets, view, refresh, forget, money, margins, mover, covered, tell, positions, stopsFor, keepStops, positionsNow, market: () => now()?.id ?? null };
+  return { look, held: () => panels.held(), usual, set, choose, lines, marketsNow: () => F.data?.markets, view, refresh, forget, money, margins, mover, covered, tell, positions, stopsFor, keepStops, positionsNow, standing, market: () => now()?.id ?? null, book: () => F.book };
 }

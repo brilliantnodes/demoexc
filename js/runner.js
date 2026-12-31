@@ -1,14 +1,18 @@
 // Runs a trader's advanced orders (programs.js) while the page is open: an order over time, a chasing order, a
-// trailing stop. Each is kept in this browser, so that the page knows after a reload what was going on, and
-// each runs in one tab only: that tab holds a lock on it as long as it lives.
+// trailing stop, automatic trading (autorun.js) and rules (rules.js). Each is kept in this browser, so that the page
+// knows after a reload what was going on, and each runs in one tab only: that tab holds a lock on it as long as it lives.
 //
 // Two things it never does: trade more than was asked, also if an answer is lost on the way, and go
-// on after a long break without asking (a trailing stop does go on: it only ever gets closer).
+// on after a long break without asking (a trailing stop does go on: it only ever gets closer. autorun.js says what a
+// grid and regular purchases do, rules.js what a rule does).
 import { CHASE, TRAIL, TWAP, big, chaseTo, due, tighter, trailTo } from "./programs.js";
 import { marketOrder, worse } from "./ticket.js";
 import { LOSS, stopOrder } from "./stops.js";
+import { engines } from "./autorun.js";
+import { rules } from "./rules.js";
 
 export const RUN = "run", PAUSED = "paused", DONE = "done", STOPPED = "stopped";
+const TURN = 10_000; // ms that a tab with a locked key leaves to the others
 const BREAK = 10 * 60_000; // ms without a step after which the trader is asked
 const PATIENCE = 5 * 60_000; // ms for which one step after the other may fail
 const KEEP = 10; // finished ones that stay in the list
@@ -19,7 +23,8 @@ const sum = (fills) => (fills || []).reduce((t, f) => t + f.qty, 0);
 const cost = (fills) => (fills || []).reduce((t, f) => t + f.qty * f.price, 0);
 
 // SOON are refusals that pass: the next step tries again.
-const SOON = [/batches wait to be settled/, /^no batch is open/, /^too many orders/, /^order number \d+ is used up/, /^nonce \d+, /, /^it is post-only and would trade at once$/];
+const SOON = [/batches wait to be settled/, /^no batch is open/, /^too many orders/, /^order number \d+ is used up/, /^nonce \d+, /, /^it is post-only and would trade at once$/,
+  /^account \d+ can close \d+ contracts/]; // the position has just become smaller: the next step goes by what is left
 const USED = /^order number \d+ is used up/;
 
 // runner builds it out of what app.js hands it:
@@ -28,9 +33,13 @@ const USED = /^order number \d+ is used up/;
 //   open    whether the trading key is unlocked
 //   x       the exchange: sign(order) gives a body, send(body) its receipt, cancel(seq) a receipt,
 //           state(seq) what became of an order or null, find(body) a waiting order like it or null, book(market), mark(market),
-//           pos(market, pocket) (null: not known), least()
+//           pos(market, pocket) (null: not known), least(); and for automatic trading, whose orders go together:
+//           signMany(orders) bodies, sendMany(bodies) receipts, cancelMany(seqs), states(seqs) what became of them,
+//           waiting(market) orders in the book that this browser has no receipt of, traded(market, since ms) { bought, sold }
+//           in settled batches, own(order) the trader's order in its way, fees() { maker, taker, den }, time() in seconds;
+//           look(pocket) { at: when they were read, price(market), margin: { equity, need } or null }, null if the page has nothing fresh
 //   words   puts a refusal of a program's order in a trader's words
-//   tell    is told { p, good } when one ends or needs the trader
+//   tell    is told { p, good, what } when one ends or needs the trader. what: news of a regular purchase
 export function runner({ store, locks, clock = Date.now, rnd = Math.random, place, open, x, words, tell }) {
   const held = new Map(); // id: gives the lock back
   const name = (id) => `${place()}.${id}`;
@@ -39,18 +48,20 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
   const ends = (p, state, why = "") => { p.state = state; p.why = why; p.ended = clock(); release(p.id); tell({ p, good: state === DONE }); };
   const pause = (p, why) => { p.state = PAUSED; p.why = why; p.since = clock(); release(p.id); tell({ p, good: false }); };
 
-  // list is all of the account's, the newest first, `here` for those this tab runs.
-  function list() {
-    if (!place()) return [];
+  // kept is what the store has under `start`, the newest first, `here` for those this tab runs.
+  function kept(start) {
     const out = [];
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i);
-      if (!key.startsWith(`${place()}.`) || key.endsWith(".ask")) continue;
+      if (!key.startsWith(start) || key.endsWith(".ask")) continue;
       const p = read(key);
       if (p?.id) out.push({ ...p, here: held.has(p.id) });
     }
     return out.sort((a, b) => b.made - a.made);
   }
+  // list is all of the account's. away is what the other accounts in this browser have: it stands still until they are opened.
+  const list = () => (place() ? kept(`${place()}.`) : []);
+  const away = () => (place() ? kept(place().replace(/[^.]*$/, "")).filter((p) => p.place !== place()) : []);
 
   // take gets the lock on a program; false if another tab has it.
   function take(id) {
@@ -217,18 +228,29 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
     while (p.old.length) { await ask(p, "cancel", p.old[0]); p.old.shift(); }
   }
 
+  // OWN are the kinds that bring their own rules for a broken connection, a closed page and a stop. Each has
+  //   step(p)      one step                          begin(p)     makes a new one out of what the form says
+  //   began(p)     whether anything of it is at the exchange, when its first step has failed
+  //   failed(p, e) after a step that failed          end(p)       stops it for good
+  // and it may have
+  //   tick(p, open) at every step, also while the trading key is locked        again(p)  before it goes on after a pause
+  //   settle(p, buy) the trader's answer to what it asked                      needs(p)  whether the key has to stay unlocked
+  const tools = { x, ask, send, answer, save, ends, pause, tell, clock, words, soon: (reason) => SOON.some((re) => re.test(reason)), used: USED, Refused, sum, cost, waits, DONE, STOPPED, RUN, BY_OWNER };
+  const OWN = { ...engines(tools), ...rules(tools) };
   const DO = { [TWAP]: twap, [CHASE]: chase, [TRAIL]: trail };
+  for (const [kind, own] of Object.entries(OWN)) DO[kind] = own.step;
 
   // one takes one step of a program that this tab holds.
   async function one(p) {
     const now = clock();
-    if (now - p.beat > BREAK && p.kind !== TRAIL) { pause(p, "This page did not run for a while."); p.since = p.beat; save(p); return; }
+    if (now - p.beat > BREAK && p.kind !== TRAIL && !OWN[p.kind]) { pause(p, "This page did not run for a while."); p.since = p.beat; save(p); return; }
     try {
       await DO[p.kind](p);
       p.bad = 0;
       p.beat = now;
     } catch (e) {
       if (place() !== p.place || !open()) return; // it goes on when they are back
+      if (OWN[p.kind]) { OWN[p.kind].failed(p, e); save(p); return; }
       p.bad ||= now;
       if (e instanceof Refused) { p.note = ""; pause(p, e.message); }
       else if (now - p.bad >= PATIENCE) { p.note = ""; pause(p, `It failed for ${PATIENCE / 60_000} minutes: ${e.message}`); }
@@ -239,16 +261,30 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
   }
 
   let busy = false;
-  // step is called every few seconds. Programs whose tab is gone are taken over.
+  const gave = new Map(); // id: when this tab gave it to one whose key is open
+  // step is called every few seconds. Programs whose tab is gone are taken over, and so are those of a tab whose trading key
+  // is locked (`shut`) once it is open in this one: a word in the store asks for them.
   async function step() {
     if (busy || !place()) return;
     busy = true;
     try {
       for (const { here, ...p } of list()) {
         if (p.state !== RUN) { if (here) release(p.id); continue; }
-        if (!here && !(await take(p.id))) continue;
+        const key = `${name(p.id)}.ask`, said = store.getItem(key);
+        if (!here && !open() && clock() - (gave.get(p.id) || 0) < TURN) continue;
+        if (!here && !(await take(p.id))) { if (open() && p.shut && !said) store.setItem(key, "give"); continue; }
+        if (said && !open()) { if (said === "give") store.removeItem(key); gave.set(p.id, clock()); release(p.id); continue; }
+        if (!!p.shut === open()) { p.shut = !open(); save(p); }
+        const tick = OWN[p.kind]?.tick;
+        if (tick) {
+          const was = JSON.stringify(p);
+          tick(p, open());
+          if (JSON.stringify(p) !== was) save(p);
+          if (p.state !== RUN) continue;
+        }
         if (!open()) continue;
-        if (store.getItem(`${name(p.id)}.ask`)) { store.removeItem(`${name(p.id)}.ask`); await end(p); continue; } // another tab wants it to stop
+        if (said) store.removeItem(key);
+        if (said === "stop") { await end(p); continue; } // another tab wants it to stop
         await one(p);
       }
     } finally { busy = false; }
@@ -266,12 +302,15 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
     if (p.kind === TWAP) Object.assign(p, { start: now, at: 0 });
     if (p.kind === CHASE) Object.assign(p, { before: 0, paid: 0, seq: null });
     if (p.kind === TRAIL) Object.assign(p, { seq: null, old: [], peak: 0, trig: 0, on: 0 });
+    const own = OWN[p.kind];
+    if (own) p = own.begin(p);
     if (!(await take(p.id))) throw new Error("This browser did not let the page start it. Try again.");
     save(p);
     try { await DO[p.kind](p); } catch (e) {
-      if (e instanceof Refused || !p.pending) { release(p.id); store.removeItem(name(p.id)); throw e; } // surely not placed
+      if (own?.began(p)) own.failed(p, e); // a part of it is at the exchange already
+      else if (e instanceof Refused || !p.pending) { release(p.id); store.removeItem(name(p.id)); throw e; } // surely not placed
     }
-    if (p.kind !== TWAP && !p.ended && !p.seq && !p.pending) { release(p.id); store.removeItem(name(p.id)); throw new Error("The prices are not known right now. Try again in a moment."); }
+    if (p.kind !== TWAP && !own && !p.ended && !p.seq && !p.pending) { release(p.id); store.removeItem(name(p.id)); throw new Error("The prices are not known right now. Try again in a moment."); }
     save(p);
     for (const old of list().filter((q) => q.ended).slice(KEEP)) store.removeItem(name(old.id));
     return p;
@@ -279,6 +318,7 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
 
   // end stops one for good. A chasing order leaves the book; a trailing stop stays where it is, as a plain stop-loss.
   async function end(p) {
+    if (OWN[p.kind]) { await OWN[p.kind].end(p); save(p); return; }
     if (p.kind === CHASE && p.pending) try { p.seq = (await again(p)).seq; p.price = p.sending.price; } catch { /* it was not placed */ }
     if (p.kind === TWAP && p.pending) p.blind = (p.blind || 0) + p.sending.qty;
     if (p.kind === CHASE && p.seq) {
@@ -287,7 +327,8 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
       if (st) { p.done = p.before + st.filled; p.cost = p.paid + st.filled * p.price; }
     }
     if (p.kind === TRAIL) while (p.old.length) { await ask(p, "cancel", p.old[0]); p.old.shift(); }
-    if (left(p) <= 0 && p.kind !== TRAIL) ends(p, DONE); else ends(p, STOPPED, p.kind === TRAIL && p.seq ? "The stop stays where it is, as a normal stop-loss." : "");
+    if (left(p) <= 0 && p.kind !== TRAIL) ends(p, DONE);
+    else ends(p, STOPPED, p.kind === TRAIL && p.seq ? "The stop stays where it is, as a normal stop-loss." : "");
     save(p);
   }
   const mine = async (id) => {
@@ -307,11 +348,16 @@ export function runner({ store, locks, clock = Date.now, rnd = Math.random, plac
     const p = await mine(id);
     if (p?.state !== PAUSED) return false;
     if (p.kind === TWAP) p.start += clock() - p.since;
+    OWN[p.kind]?.again?.(p);
     Object.assign(p, { state: RUN, why: "", bad: 0, beat: clock() });
     save(p);
     return true;
   });
+  // settle is the trader's answer to purchases that were missed: `buy` one now, or leave them out. false: another tab runs it.
+  const settle = (id, buy) => alone(async () => { const p = await mine(id); if (p) OWN[p.kind].settle(p, buy); return !!p; });
   const forget = (id) => { store.removeItem(name(id)); store.removeItem(`${name(id)}.ask`); release(id); };
 
-  return { list, step, start, stop, pause: rest, go, forget, running: () => list().filter((p) => p.here && p.state === RUN) };
+  const running = () => list().filter((p) => p.here && p.state === RUN);
+  // needy are those for which the trading key has to stay unlocked.
+  return { list, away, step, start, stop, pause: rest, go, settle, forget, running, needy: () => running().filter((p) => OWN[p.kind]?.needs?.(p) ?? true) };
 }

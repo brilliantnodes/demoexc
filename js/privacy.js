@@ -13,6 +13,7 @@ export const KINDS = [
   { id: "alerts", names: ["zycord.pricealerts.", "zycord.phonealerts"], label: "Price alerts", what: "Alerts that you set, and whether this device gets messages." },
   { id: "drawings", names: ["zycord.drawings."], label: "Lines you drew in charts", what: "" },
   { id: "referral", names: ["zycord.referral."], label: "The invitation you came with", what: "The code in the link that you opened." },
+  { id: "proofs", names: ["zycord.proofs."], label: "Your proofs without a name", what: "What they say, so that your next proof does not give you away together with them." },
   { id: "settings", names: ["zycord.settings"], label: "Your settings", what: "Also your favourite markets and how you arranged the pages." },
   { id: "other", names: ["zycord."], label: "Other notes of this page", what: "" },
 ];
@@ -127,7 +128,10 @@ export function privacyPage({ h, S, modal, toast, backup, owned, atWork, leave, 
       card("What the exchange's server keeps", list(
         "Your waiting orders, until they are done. The order book shows their amounts and prices, never whose they are.",
         "Your settled trades, your gains and losses, and what you saved on fees each day, by the number of your account, to show them to you.",
+        S.cfg.records ? "For tax records: what your account had before and after each batch. It comes from the published batches, which everybody can read." : null,
+        "When each of your orders arrived and the best offers in the book at that moment, to show you how good your prices were.",
         "Who invited whom, if you used an invitation, because it changes the fees.",
+        S.cfg.record ? "If you show your track record: its name, account and signature. A proof without a name that you make public, and when. The proof does not say whose it is, but the server could guess it from your connection." : null,
         S.cfg.authenticator ? "For an authenticator app: its secret and half of what opens your key. Neither your passcode nor your key." : null,
         phone.offered() ? "For alerts with the page closed: the address that your browser gave for messages, the kind of device, its language, and your price alerts. The message goes through the service of your browser's maker, who cannot read it." : null,
         "Your internet address is used while you are connected, to stop floods of requests. If the exchange watches for market abuse, a scrambled mark of it is kept with each order, and never the address itself."),

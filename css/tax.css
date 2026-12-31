@@ -1,0 +1,12 @@
+/* "Tax records" (js/taxpage.js). */
+#view .tax ul { margin: 0 0 12px; padding-left: 18px; }
+#view .tax li { margin-bottom: 4px; }
+.tax > .card + .card { margin-top: 18px; }
+.tax .kv.sums { max-width: 520px; }
+.tax .kv.sums dd { text-align: right; font-variant-numeric: tabular-nums; }
+.tax .kv.sums .total { font-weight: 600; }
+.tax input[type="file"] { max-width: 100%; }
+@media (min-width: 761px) { .tax .dl-row { grid-template-columns: 1fr 1fr auto; } }
+@media (max-width: 520px) {
+  .tax :is(td, th) { padding: 8px 5px; font-size: 12px; }
+}

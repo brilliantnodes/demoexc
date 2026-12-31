@@ -1,0 +1,34 @@
+/* The page "What if" lab (specs/what-if.md, js/whatifpage.js). */
+.whatif-grid { display: grid; grid-template-columns: minmax(300px, 5fr) minmax(0, 7fr); gap: 18px; align-items: start; }
+/* A wide table scrolls in its card instead of making the page wider than a tablet. */
+main:has(> #whatif) { min-width: 0; }
+.whatif-says { margin: 14px 0 10px; font-weight: 600; }
+#whatif .note { margin-top: 14px; }
+#whatif > .card + .card { margin-top: 18px; }
+#whatif .chart-day b { font-size: 20px; font-variant-numeric: tabular-nums; }
+#whatifGraph { cursor: crosshair; touch-action: pan-y; }
+#whatif tr.sum td { font-weight: 600; background: var(--soft); }
+#whatif td .pill { white-space: nowrap; }
+.slide { margin: 0 0 12px; }
+.slide-line { display: flex; align-items: baseline; gap: 10px; }
+.slide-price { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slide-line output { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+.slide input[type=range] { --from: 50%; --to: 50%; --track: linear-gradient(to right, var(--line) var(--from), var(--accent) var(--from), var(--accent) var(--to), var(--line) var(--to)); width: 100%; height: 26px; margin: 0; background: none; appearance: none; cursor: pointer; touch-action: pan-y; }
+.slide input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 99px; background: linear-gradient(var(--edge), var(--edge)) center / 2px 100% no-repeat, var(--track); }
+.slide input[type=range]::-moz-range-track { height: 6px; border-radius: 99px; background: linear-gradient(var(--edge), var(--edge)) center / 2px 100% no-repeat, var(--track); }
+.slide input[type=range]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; border: 3px solid var(--accent); background: var(--card); }
+.slide input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; border: 3px solid var(--accent); background: var(--card); }
+.slide input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.presets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 0 0 18px; }
+.presets button { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink-2); font-size: 13px; font-weight: 600; padding: 6px 0; min-height: 34px; cursor: pointer; }
+.presets button:hover { border-color: var(--accent); color: var(--accent); }
+.tries { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; font-size: 14px; }
+.tries:empty { display: none; }
+.tries li { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; padding: 8px 12px; border-radius: 10px; background: var(--soft); }
+.whatif-steps { margin: 0; padding: 0 0 0 22px; }
+.whatif-steps li { padding: 10px 0; border-top: 1px solid var(--line); }
+.whatif-steps li:first-child { border-top: 0; padding-top: 0; }
+.whatif-steps li::marker { color: var(--ink-3); font-weight: 600; }
+.whatif-steps .step-side { color: var(--ink-3); margin-top: 2px; display: flex; flex-wrap: wrap; gap: 0 18px; font-variant-numeric: tabular-nums; }
+@media (max-width: 980px) { .whatif-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { #whatifTiles { grid-template-columns: 1fr 1fr; gap: 10px; } #whatifTiles .tile { padding: 12px; } #whatifTiles .value { font-size: 17px; } }

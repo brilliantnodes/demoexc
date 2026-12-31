@@ -16,13 +16,19 @@
   <link rel="stylesheet" href="css/bridge.css">
   <link rel="stylesheet" href="css/passkeywallet.css">
   <link rel="stylesheet" href="css/check.css">
+  <link rel="stylesheet" href="css/proofs.css">
+  <link rel="stylesheet" href="css/tax.css">
   <link rel="stylesheet" href="css/tools.css">
   <link rel="stylesheet" href="css/panels.css">
   <link rel="stylesheet" href="css/settings.css">
   <link rel="stylesheet" href="css/rewards.css">
+  <link rel="stylesheet" href="css/record.css">
+  <link rel="stylesheet" href="css/whatif.css">
+  <link rel="stylesheet" href="css/quality.css">
   <link rel="stylesheet" href="css/language.css">
   <link rel="stylesheet" href="css/footer.css">
   <link rel="stylesheet" href="css/phrase.css">
+  <link rel="stylesheet" href="css/automatic.css">
   <link rel="stylesheet" href="css/look.css">
   <link rel="stylesheet" href="css/tints.css">
   <script src="build/boot.js"></script>
@@ -51,13 +57,16 @@
   <div id="pausedAlert" class="margin-alert" role="alert" hidden></div>
   <div id="guardAlert" class="margin-alert" role="alert" hidden></div>
   <div id="marginAlert" class="margin-alert" role="alert" hidden></div>
+  <div id="autoAlert" class="margin-alert" role="alert" hidden></div>
   <div class="shell">
     <nav class="side" aria-label="Main">
       <a href="#/start" data-route="start"><svg viewBox="0 0 24 24"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"/></svg>Get started</a>
       <a href="#/trade" data-route="trade"><svg viewBox="0 0 24 24"><path d="M4 18l5-6 4 3 7-9" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Trade</a>
       <a href="#/convert" data-route="convert"><svg viewBox="0 0 24 24"><path d="M4 9h15l-4-4M20 15H5l4 4" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Convert</a>
       <a href="#/futures" data-route="futures" id="futuresLink" hidden><svg viewBox="0 0 24 24"><path d="M7 4v16M7 8h0M17 4v16M4 8h6v7H4zM14 6h6v9h-6z" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Futures</a>
+      <a href="#/whatif" data-route="whatif" id="whatifLink" hidden><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3M7.5 15h9" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>What if</a>
       <a href="#/wallet" data-route="wallet"><svg viewBox="0 0 24 24"><path d="M3 7h18v12H3zM3 7l3-4h12l3 4M16 13h2" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Wallet</a>
+      <a href="#/quality" data-route="quality"><svg viewBox="0 0 24 24"><path d="M12 21a9 9 0 100-18 9 9 0 000 18zM12 16a4 4 0 100-8 4 4 0 000 8zM12 12h0" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Trade quality</a>
       <a href="#/accounts" data-route="accounts"><svg viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 010 6.5M18 14.5c2.2.8 3.5 2.7 3.5 5.5" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Accounts</a>
       <a href="#/vaults" data-route="vaults" id="vaultsLink" hidden><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Shared vaults</a>
       <a href="#/funds" data-route="funds"><svg viewBox="0 0 24 24"><path d="M7 20V5M3 9l4-4 4 4M17 4v15M13 15l4 4 4-4" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Deposit &amp; withdraw</a>
@@ -65,7 +74,10 @@
       <a href="#/escape" data-route="escape"><svg viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Leaving on your own</a>
       <a href="#/fees" data-route="fees"><svg viewBox="0 0 24 24"><path d="M5 19L19 5M7 9a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z" fill="none" stroke-width="2" stroke-linecap="round"/></svg>Fees</a>
       <a href="#/rewards" data-route="rewards"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>Rewards</a>
+      <a href="#/record" data-route="record" id="recordLink" hidden><svg viewBox="0 0 24 24"><path d="M4 20h16M6 16v-4M11 16V8M16 16V5M14 7l2-2 2 2" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Track record</a>
+      <a href="#/tax" data-route="tax"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 15.500h7M9 8.500h2" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Tax records</a>
       <a href="#/check" data-route="check"><svg viewBox="0 0 24 24"><path d="M10.5 17.5a7 7 0 100-14 7 7 0 000 14zM15.7 15.7L21 21M7.6 10.6l2.1 2.1 3.8-4" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Check it yourself</a>
+      <a href="#/proofs" data-route="proofs" id="proofsLink" hidden><svg viewBox="0 0 24 24"><path d="M9 7H6.5a4.5 4.5 0 000 9H9M15 7h2.5a4.5 4.5 0 010 9H15M8 11.5h8" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Live proofs</a>
       <a href="#/status" data-route="status"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Demo status</a>
       <div class="side-foot" id="sideFoot"></div>
     </nav>

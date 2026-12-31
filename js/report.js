@@ -21,6 +21,7 @@ export function units(id, assets, markets, coins = []) {
     spot: zcd || !!coin,
     name: zcd ? `${assets.base.symbol} spot` : coin ? `${coin.symbol} spot` : `${m?.symbol ?? `Market ${id}`} futures`, sym: zcd ? assets.base.symbol : m?.symbol ?? "", dec,
     qty: (q) => BigInt(q) * scale,
+    per: 10n ** BigInt(dec) / scale, // lots in one whole coin
     // price is the average of `quote` for `q`, in the dollar token's smallest unit for one whole coin.
     price: (quote, q) => div(BigInt(quote) * 10n ** BigInt(dec), BigInt(q) * scale),
   };

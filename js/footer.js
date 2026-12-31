@@ -1,9 +1,9 @@
 // The foot of every page: the reader's language and colours, and links to everything the page has. A link whose page
 // is not there (this server has no futures, or this copy of the page leaves it out) is not shown.
 const GROUPS = [
-  ["This demo", [["about", "How it works"], ["status", "Demo status"], ["check", "Check it yourself"], ["questions", "Questions and answers"]]],
-  ["Trade", [["trade", "Buy and sell ZCD"], ["futures", "Futures"], ["convert", "Convert"], ["vaults", "Shared vaults"], ["fees", "Fees"]]],
-  ["Your account", [["wallet", "Wallet"], ["funds", "Deposit & withdraw"], ["accounts", "Accounts"], ["rewards", "Rewards"], ["phone", "Alerts on your phone"], ["settings", "Settings"]]],
+  ["This demo", [["about", "How it works"], ["status", "Demo status"], ["check", "Check it yourself"], ["proofs", "Live proofs"], ["questions", "Questions and answers"]]],
+  ["Trade", [["trade", "Buy and sell ZCD"], ["futures", "Futures"], ["convert", "Convert"], ["whatif", "“What if” lab"], ["vaults", "Shared vaults"], ["fees", "Fees"]]],
+  ["Your account", [["wallet", "Wallet"], ["quality", "Trade quality"], ["funds", "Deposit & withdraw"], ["accounts", "Accounts"], ["rewards", "Rewards"], ["record", "Track record"], ["tax", "Tax records"], ["phone", "Alerts on your phone"], ["settings", "Settings"]]],
   ["Safety", [["safety", "Account safety"], ["scams", "Spot a scam"], ["escape", "Leaving on your own"]]],
   ["Rules and rights", [["risk", "Risk warning"], ["terms", "Terms of use"], ["privacy", "What we know about you"], ["complaints", "How to complain"], ["authorities", "Requests from authorities"]]],
 ];

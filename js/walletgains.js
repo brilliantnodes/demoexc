@@ -73,7 +73,8 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
           h("td", { class: `num ${t.gain === null ? "" : tone(t.gain)}` }, t.gain === null ? "–" : signed(t.gain)))))) :
         h("div", { class: "empty" }, "Your trades show here once their batch is settled."),
       list.length > V.rows ? h("button", { class: "btn btn-ghost mt", type: "button", onclick: () => { V.rows += 2 * SHOWN; draw(true); } }, "Show more") : null,
-      list.length ? h("p", { class: "hint" }, "Trades of one batch in the same market are one line, at their average price. The gain or loss is after the fees of buying and selling.") : null);
+      list.length ? h("p", { class: "hint" }, "Trades of one batch in the same market are one line, at their average price. The gain or loss is after the fees of buying and selling.") : null,
+      list.length ? h("p", { class: "hint" }, h("a", { href: "#/quality" }, "How good were your prices?")) : null);
   }
 
   // allTrades reads the period's trades, part by part.
@@ -101,7 +102,7 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
       const sheets = [];
       if (V.what !== "moves") {
         const { rows, since } = await allTrades(when);
-        const notes = ["Trades of one batch in the same market are one line, at their average price. Funding payments of futures are not included."];
+        const notes = ["Trades of one batch in the same market are one line, at their average price. Funding payments of futures are not included: the page Tax records has them."];
         if (since > when.from) notes.push(`Trades are counted from ${fmt.when(since)}.`);
         sheets.push(tradesSheet(rows, S.cfg.assets, [...about, ...notes]));
       }
@@ -132,7 +133,7 @@ export function walletGains({ h, S, api, tusd, toast, futures, sent, price, draw
     const what = h("select", { id: "dl-what", onchange: () => { V.what = what.value; delete what.dataset.open; }, onmousedown: () => { what.dataset.open = "1"; }, onblur: () => { delete what.dataset.open; } },
       [["both", "Trades, deposits and withdrawals"], ["trades", "Trades only"], ["moves", "Deposits and withdrawals only"]].map(([v, t]) => h("option", { value: v, selected: v === V.what }, t)));
     return h("div", { class: "card mt", id: "download" }, h("h2", {}, "Download your history"),
-      h("p", { class: "muted small" }, "Choose a period and get everything in one file that opens in Excel."),
+      h("p", { class: "muted small" }, "Choose a period and get everything in one file that opens in Excel. For a tax authority or an accountant, ", h("a", { href: "#/tax" }, "Tax records"), " has funding payments and proofs too."),
       h("div", { class: "dl-row" }, date("from", "From"), date("to", "To"), h("label", { class: "field" }, h("span", {}, "What"), what),
         h("button", { class: "btn", type: "button", id: "dl-go", disabled: V.busy, onclick: download }, V.busy ? "Preparing…" : "Download")),
       h("div", { class: "row-btns dl-quick" }, quick.map(([label, a, b]) => h("button", { class: "btn-link small", type: "button", onclick: () => { V.from = dateText(a); V.to = dateText(b); draw(true); } }, label))));

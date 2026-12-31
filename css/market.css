@@ -78,6 +78,16 @@ svg.chart { user-select: none; -webkit-user-select: none; }
 .program:first-of-type { border-top: 0; padding-top: 0; }
 .program-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; font-size: 14.5px; }
 .program-act { display: flex; gap: 16px; }
+.rule-word { margin: 16px 0 8px; }
+.rule-if { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: center; padding: 10px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 12px; }
+.rule-if select.coin { padding: 10px 28px 10px 10px; font-size: 14px; background-position: right 10px center; text-overflow: ellipsis; }
+.rule-if .hint, .rule-if .wide, .rule-if > :first-child, .rule-if > :nth-child(4) { grid-column: 1 / -1; margin: 0; }
+.rule-says { font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.rule-if .btn-link { grid-column: 1 / -1; justify-self: start; }
+.rule-list { margin: 4px 0 0; padding: 0; list-style: none; }
+.rule-list li { padding-left: 20px; position: relative; }
+.rule-list li::before { content: "○"; position: absolute; left: 2px; color: var(--ink-3); }
+.rule-list li[data-true]::before { content: "✓"; color: var(--ok-ink); }
 .program progress { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 99px; background: var(--line); overflow: hidden; }
 .program progress::-webkit-progress-bar { background: var(--line); }
 .program progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }

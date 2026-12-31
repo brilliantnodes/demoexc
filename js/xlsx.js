@@ -7,6 +7,7 @@ const esc = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uf
 export const num = (text) => ({ n: text });    // a decimal number, as text so that no digit is lost on the way
 export const count = (n) => ({ i: n });        // a whole number, such as a batch's
 export const time = (unix) => ({ t: unix });   // a time in seconds, shown on this computer's clock
+export const utc = (unix) => ({ u: unix });    // the same in universal time, the same for every reader
 export const head = (text) => ({ h: text });   // a column's title
 
 // serial is a time as Excel counts it: days since the end of 1899, on the local clock.
@@ -26,6 +27,7 @@ function cell(v, ref) {
   if (v.n !== undefined) return `<c r="${ref}" s="3"><v>${esc(v.n)}</v></c>`;
   if (v.i !== undefined) return `<c r="${ref}"><v>${esc(v.i)}</v></c>`;
   if (v.t !== undefined) return `<c r="${ref}" s="1"><v>${serial(v.t)}</v></c>`;
+  if (v.u !== undefined) return `<c r="${ref}" s="1"><v>${(v.u / 86400 + 25569).toFixed(8)}</v></c>`;
   return `<c r="${ref}"${v.h !== undefined ? ' s="2"' : ""} t="inlineStr"><is><t xml:space="preserve">${esc(v.h ?? v)}</t></is></c>`;
 }
 

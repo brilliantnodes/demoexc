@@ -1,6 +1,19 @@
 // Loaded before the page's own scripts: everything the page asks of its server ("api/...") goes to the
 // test exchange running in this browser (worker.js) instead. No request of the page leaves it.
 (() => {
+  // A reload starts another exchange, in which an account number of the last one can be somebody else's. So what this
+  // browser noted about the last one's orders and plans goes, unless another tab still shows it (it holds the lock).
+  const past = /^zycord\.(orders|withdrawals|between|program|proofs)\./;
+  const begin = async (tries = 4) => {
+    const alone = await navigator.locks.request("zycord.demo", { ifAvailable: true }, (lock) => {
+      if (lock) for (const k of Object.keys(localStorage)) if (past.test(k)) localStorage.removeItem(k);
+      return !!lock;
+    });
+    if (!alone && tries) return setTimeout(begin, 100, tries - 1); // the page before this one may be going
+    navigator.locks.request("zycord.demo", { mode: "shared" }, () => new Promise(() => {}));
+  };
+  navigator.locks && begin().catch(() => {}); // a browser that keeps nothing has nothing to forget
+
   const worker = new Worker("build/worker.js");
   const waiting = new Map(), feeds = new Map();
   let next = 1, broken = null;

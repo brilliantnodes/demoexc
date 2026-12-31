@@ -11,7 +11,7 @@ const STORE = "zycord.passkeyWallet.v1";
 const WHO = "zycord.shared.wallet.v1"; // where the pages of shared vaults and the bridge look for the wallet's address
 const FROM_PASSKEY = 1, IN_BROWSER = 2; // the first byte of a passkey's user handle: where the wallet key comes from
 const LOOK = 5; // this many trading keys in a row without an account end the search for accounts
-const ADDRESS = /^0x0[12][0-9a-f]{62}$/;
+const ADDRESS = /^0x0[1267][0-9a-f]{62}$/;
 
 const enc = new TextEncoder();
 const b64 = (u8) => btoa(String.fromCharCode(...new Uint8Array(u8)));
@@ -513,7 +513,7 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
       h("div", { class: "actions" }, h("button", { class: "btn btn-ghost", type: "button", onclick: () => m.close() }, "Cancel"),
         h("button", { class: "btn", type: "button", id: "sendGo", onclick: async () => {
           const i = Number(coin.value), v = fmt.toUnits(amt.value, assetOf(i).decimals), a = to.value.trim().toLowerCase(), has = inWallet(i);
-          if (!ADDRESS.test(a)) { err.textContent = "A Zycord wallet's address is 0x02 and 62 more letters and digits."; return; }
+          if (!ADDRESS.test(a)) { err.textContent = "A Zycord wallet's address is 0x02 or 0x07 and 62 more letters and digits."; return; }
           if (a === rec().address) { err.textContent = "That is this wallet's own address."; return; }
           if (!v) { err.textContent = "Enter an amount."; return; }
           if (has !== null && v > has) { err.textContent = "Your wallet does not hold that much."; return; }

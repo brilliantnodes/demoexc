@@ -173,6 +173,7 @@ export function settingsPage({ h, S, modal, toast, draw, prefs, language, money,
         ["wipe", "Delete what this browser keeps", "Your settings, your order list and, if you want, your trading key.", null, () => button("Delete…", privacy.forget, { id: "setWipe" })]]],
       ["Records and leaving", [
         ["records", "Download your history", "Trades, deposits and withdrawals of any period, in one file for Excel.", null, () => link("Open", "#/wallet/download", "setRecords")],
+        S.cfg.records && ["tax", "Tax records", "Everything your account did in a period, with proofs, for your accountant or a tax authority.", null, () => link("Open", "#/tax", "setTax")],
         ["leave", "Leave the exchange", "Take everything out. There is no account that has to be closed.", null, () => button("How it works", leaving, { id: "setLeave" })]]],
     ].map(([name, list]) => [name, list.filter(Boolean)]);
   }

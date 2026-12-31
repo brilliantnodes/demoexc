@@ -3,6 +3,7 @@
 import * as fmt from "./format.js";
 import { endField } from "./enddate.js";
 import { BETWEEN, CHASE, PARTS, TRAIL, TWAP, average, chaseTo, ladder, parts, trailTo, value } from "./programs.js";
+import { RULE } from "./rules.js";
 import { DONE, PAUSED, RUN } from "./runner.js";
 import { share, sizeBar } from "./sizebar.js";
 import { stepper } from "./stepper.js";
@@ -15,8 +16,9 @@ const at = (ms) => clock.format(new Date(ms)), soon = (ms) => (ms - Date.now() <
 const plain = (t) => t.replace(/,/g, "");
 
 // advanced builds both. `run` is the runner, unitOf(fut) says how a market's amounts and prices read, `limits()`
-// gives the exchange's smallest order in quote units, `sure` asks once more if the trader wants that, `unlock` asks for the trading key, `draw` draws the page.
-export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unlock, draw }) {
+// gives the exchange's smallest order in quote units, `own` shows the kinds that draw themselves (automatic.js; rulesform.js, which also has the form for a rule), `sure` asks once more if the trader wants that, `unlock` asks for the trading key, `draw` draws the page.
+export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unlock, draw, own = {} }) {
+  const rule = own[RULE];
   const A = { kind: SCALE, amount: "", from: "", to: "", n: "5", skew: 1, only: true, minutes: "30", vary: false, worst: "", dist: "2", reduce: false, market: null, end: { choice: "", text: "" } };
   const micro = (v) => `${tusd((BigInt(v) / 10000n) * 10000n)} tUSD`;
 
@@ -24,14 +26,18 @@ export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unl
   //   id 0 for ZCD, or the market of a coin (spot: true) or a future      u  its unit              side, ready
   //   book() the order book                         mark() the price now, null for the coin
   //   most(price) the largest amount the account can trade at that price     pos the open position (0n: none)
-  //   isolated     only the trailing stop, for an isolated position, which is in `pocket`
+  //   isolated     only the trailing stop and a rule, for an isolated position, which is in `pocket`
   //   bad({ qty, price }) what is wrong with an order this large, ""         place(orders) sends limit orders at once
   function form(c) {
     const { id, u, side, ready } = c, buy = side === 1, pos = c.pos, size = pos < 0n ? -pos : pos;
     if (A.market !== id) Object.assign(A, { market: id, amount: "", from: "", to: "", worst: "", reduce: false });
     const follows = !!id && !c.spot; // a trailing stop needs a position
     if (A.kind === TRAIL && !follows) A.kind = SCALE;
-    if (c.isolated) A.kind = TRAIL;
+    if (A.kind === RULE && !rule.offered()) A.kind = SCALE;
+    if (c.isolated && A.kind !== RULE) A.kind = TRAIL;
+    const kinds = [[SCALE, "Scale"], [TWAP, "Over time"], [CHASE, "Chase"], ...(follows ? [[TRAIL, "Trailing stop"]] : []), ...(rule.offered() ? [[RULE, "If … then"]] : [])].filter(([k]) => !c.isolated || k === TRAIL || k === RULE);
+    const tabs = h("div", { class: "seg many", role: "tablist", id: "advancedKinds" }, kinds.map(([k, label]) => h("button", { type: "button", class: A.kind === k ? "on" : "", onclick: () => { A.kind = k; draw(); } }, label)));
+    if (A.kind === RULE) { const f = rule.form(c); return { el: [tabs, ...f.el], update: f.update }; }
     const closes = !!pos && pos > 0n !== buy; // this side makes the open position smaller
     if (!closes) A.reduce = false;
     let amount, err, most = 0n, order = null;
@@ -187,11 +193,10 @@ export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unl
         h("p", { class: "hint first" }, `A stop-loss for your open position that follows the price when it moves in your favour, and stays where it is when the price turns.`),
         input("dist", "Distance from the best price", "%", () => ({ by: "0.1", dec: 2, min: "0.1", start: "2" }))[0], field.amount, bar.el],
     };
-    const kinds = [[SCALE, "Scale"], [TWAP, "Over time"], [CHASE, "Chase"], ...(follows ? [[TRAIL, "Trailing stop"]] : [])].filter(([k]) => !c.isolated || k === TRAIL);
     const names = { [SCALE]: `Place the orders to ${buy ? "buy" : "sell"}`, [TWAP]: `Start to ${buy ? "buy" : "sell"}`, [CHASE]: `Start to ${buy ? "buy" : "sell"}`, [TRAIL]: "Set the trailing stop" };
     const alone = { [TWAP]: "If you close the page, nothing more is traded.", [CHASE]: "If you close the page, the order stays in the book at its last price.", [TRAIL]: "If you close the page, the stop stays where it was last." };
     const el = [
-      h("div", { class: "seg many", role: "tablist", id: "advancedKinds" }, kinds.map(([k, label]) => h("button", { type: "button", class: A.kind === k ? "on" : "", onclick: () => { A.kind = k; draw(); } }, label))),
+      tabs,
       ...fields[A.kind](),
       closes && A.kind !== TRAIL ? box("reduce", "Reduce only", `Never more than closing your ${pos > 0n ? "long" : "short"} of ${u.amt(size)} ${u.sym}.`) : null,
       err = h("div", { class: "err" }), sum,
@@ -214,26 +219,30 @@ export function advanced({ h, clock, toast, run, sure, unitOf, tusd, limits, unl
   const done = (p, u) => (p.done ? `${u.amt(p.done)} of ${u.amt(p.qty)} ${u.sym} done${p.cost ? `, at ${u.price(average(p.cost, p.done))} tUSD on average` : ""}.` : p.ended ? "Nothing has traded." : "Nothing has traded yet.");
 
   // told is the message when one ends or needs the trader.
-  const told = (p) => {
+  const told = (p, news) => {
+    if (own[p.kind]) return own[p.kind].told({ p, what: news });
     const u = unitOf(p.fut), what = name(p, u);
     if (p.state === PAUSED) return `${what} is paused. ${p.why}`;
     return `${what} has ended. ${p.kind === TRAIL ? p.why : `${done(p, u)} ${p.why}`}`.trim();
   };
 
+  // row draws a program: its name, how it is going, what it says and its buttons. A kind of `own` gives { name, waits: it needs
+  // the key now, stopping, pause: it can be paused, state: a better word than "Running", body }.
   function row(p, unlocked) {
+    const mine = own[p.kind]?.row(p, unlocked);
     const u = unitOf(p.fut), button = (label, go) => h("button", { class: "btn-link small", type: "button", onclick: async () => { try { await go(); } catch (e) { toast(e.message, "bad"); } draw(); } }, label);
-    const waits = p.state === RUN && !unlocked, state = p.state === RUN ? (waits ? "Waits for your trading key" : !p.here ? "Runs in another tab" : "Running") : p.state === PAUSED ? "Paused" : p.state === DONE ? "Done" : "Stopped";
+    const waits = mine ? mine.waits : p.state === RUN && !unlocked, state = p.state === RUN ? (mine?.stopping ? "Stopping" : waits ? "Waits for your trading key" : !p.here ? "Runs in another tab" : mine?.state || "Running") : p.state === PAUSED ? "Paused" : p.state === DONE ? "Done" : "Stopped";
     const next = p.kind === TWAP && p.state === RUN && p.at < p.n ? `Next part at ${soon(p.start + p.at * p.every)}, ends at about ${soon(p.start + p.n * p.every)}.` : "";
     const now = p.kind === TRAIL ? (p.trig ? `Stop at ${u.price(p.trig)} tUSD for ${u.amt(p.on)} ${u.sym}.` : "") : done(p, u);
     const where = p.kind === CHASE && !p.ended && p.seq ? `Its order waits at ${u.price(p.price)} tUSD.` : "";
     const cont = async () => { await unlock(); if (!(await run.go(p.id))) throw new Error("Another tab of this browser has just taken it over."); await run.step(); };
     const stop = async () => { if (!(await run.stop(p.id))) toast("The other tab stops it as soon as it can.", "ok"); };
-    return h("div", { class: "program", "data-state": p.state },
-      h("div", { class: "program-head" }, h("b", {}, name(p, u)), h("span", { class: `tag ${p.state === RUN && !waits ? "buy" : p.state === PAUSED || waits ? "warn" : "grey"}` }, state)),
-      p.kind === TRAIL ? null : h("progress", { max: p.qty, value: p.done, "aria-label": "Traded so far" }),
-      h("div", { class: "small muted" }, [now, where, next, p.note, p.blind ? `The answer to an order for ${u.amt(p.blind)} ${u.sym} was lost on the way. It counts as traded here; your balances show what it did.` : "", p.why].filter(Boolean).join(" ")),
+    return h("div", { class: "program", "data-state": p.state, "data-kind": p.kind },
+      h("div", { class: "program-head" }, h("b", {}, mine ? mine.name : name(p, u)), h("span", { class: `tag ${p.state === RUN && !waits ? "buy" : p.state === PAUSED || waits ? "warn" : "grey"}` }, state)),
+      mine ? mine.body : [p.kind === TRAIL ? null : h("progress", { max: p.qty, value: p.done, "aria-label": "Traded so far" }),
+      h("div", { class: "small muted" }, [now, where, next, p.note, p.blind ? `The answer to an order for ${u.amt(p.blind)} ${u.sym} was lost on the way. It counts as traded here; your balances show what it did.` : "", p.why].filter(Boolean).join(" "))],
       h("div", { class: "program-act" }, waits ? button("Unlock", unlock) : null,
-        p.state === PAUSED ? button("Continue", cont) : null, p.state === RUN && p.kind === TWAP && p.here ? button("Pause", () => run.pause(p.id)) : null,
+        p.state === PAUSED ? button("Continue", cont) : null, p.state === RUN && (p.kind === TWAP || mine?.pause) && p.here ? button("Pause", () => run.pause(p.id)) : null,
         p.ended ? button("Remove", () => run.forget(p.id)) : button(p.kind === TRAIL ? "Stop following" : "Stop", stop)));
   }
 

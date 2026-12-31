@@ -9,7 +9,11 @@ import { render as renderMarkdown } from "./markdown.js";
 import { applyReceipts } from "./receipts.js";
 import { applyStates, describe, waiting as waitingOrders } from "./orders.js";
 import { advanced as advancedOrders } from "./advanced.js";
+import { automatic as automaticTrading } from "./automatic.js";
+import { GRID, REGULAR, hurry } from "./autoplan.js";
 import { runner } from "./runner.js";
+import { RULE } from "./rules.js";
+import { rulesForm } from "./rulesform.js";
 import { TRAIL } from "./programs.js";
 import { across, assetsOf, isCoin, lotsIn, marketOf, named } from "./coins.js";
 import { adopt, ask as askWaiting, keep } from "./elsewhere.js";
@@ -32,6 +36,8 @@ import { words as guardWords } from "./guard.js";
 import { sharedVaults } from "./sharedvaults.js";
 import { dollarBridge } from "./bridge.js";
 import { checkPage } from "./checkpage.js";
+import { proofsPage } from "./proofspage.js";
+import { taxPage } from "./taxpage.js";
 import { passkeyWallet } from "./passkeywallet.js";
 import { requests } from "./requests.js";
 import { ask as askNotices, BELOW, FINE, look, RISK, RISK_ALONE, WARN, words as warningWords } from "./warnings.js";
@@ -53,9 +59,12 @@ import { group, grouper } from "./grouping.js";
 import { marketInfo } from "./markets.js";
 import { mid } from "./holdings.js";
 import { walletPage } from "./walletpage.js";
+import { whatIfPage } from "./whatifpage.js";
 import { referralsPart } from "./referrals.js";
+import { recordPage } from "./record.js";
 import { rewardsPage } from "./rewards.js";
-import { subAccounts } from "./subaccounts.js";
+import { qualityPage } from "./qualitypage.js";
+import { label as accountLabel, subAccounts } from "./subaccounts.js";
 import { triggerOrder } from "./trigger.js";
 import { applyWithdrawals, describe as describeWithdrawal, isFinal, record as withdrawalRecord } from "./withdrawals.js";
 
@@ -308,7 +317,7 @@ function lockKeys(why = "Trading key locked.") {
 
 // The key locks itself after a time without use (autolock.js), but never under orders at work in this page.
 const after = (m) => (m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`);
-const idle = autoLock({ minutes: () => prefs.get().lock, open: () => !!S.key || unlocked.size > 0, busy: () => run.running().length > 0,
+const idle = autoLock({ minutes: () => prefs.get().lock, open: () => !!S.key || unlocked.size > 0, busy: () => run.needy().length > 0,
   lock: (m) => lockKeys(`Your trading key is locked: nobody used this page for ${after(m)}. You can change that time under Settings.`),
   stays: () => { toast("Your trading key stays unlocked, because orders at work in this page need it. It locks when they have ended."); draw(true); } });
 
@@ -582,7 +591,7 @@ async function refreshAccount() {
 // refreshBook reads ZCD's book, whose middle says what ZCD is worth, and that of the coin on the Trade page.
 async function refreshBook() {
   const id = S.route === "trade" ? S.spot : 0;
-  const read = (m) => api(`api/op/v1/book/${m}`).catch(() => null); // null: keep the last book
+  const read = (m) => api(`api/op/v1/book/${m}`).then((b) => b && { ...b, readAt: Date.now() }).catch(() => null); // null: keep the last book
   const [zcdBook, other] = await Promise.all([read(0), id ? read(id) : null]);
   if (zcdBook) S.book = zcdBook;
   if (other) S.books[id] = other;
@@ -600,6 +609,7 @@ const feed = liveFeed("api/op/v1/feed", (name, data) => {
   if (S.route === "futures") futures.tell(name, data);
   else if (name === "trades") spotChart.tell(data.market, data.trades);
   else {
+    data.readAt = Date.now();
     if (data.market) S.books[data.market] = data; else S.book = data;
     if (S.route === "convert") S.refreshTicket?.();
     else if (data.market === S.spot) { spotDepth.tell(data); redraw("book", spotBook); }
@@ -613,7 +623,7 @@ function redraw(id, card) {
 }
 
 // refreshMarket reads the book of the page that shows one.
-const refreshMarket = () => (S.route === "check" ? check.refresh() : S.route === "accounts" ? accounts.refresh() : S.route === "vaults" ? vaults.refresh() : S.route === "trade" || S.route === "convert" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : S.route === "rewards" ? rewards.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : bridge.refresh()]) : null);
+const refreshMarket = () => (S.route === "check" ? check.refresh() : S.route === "proofs" ? proofs.refresh() : S.route === "accounts" ? accounts.refresh() : S.route === "vaults" ? Promise.all([vaults.refresh(), record.refreshRounds()]) : S.route === "record" ? record.refresh() : S.route === "trade" || S.route === "convert" || S.route === "whatif" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : S.route === "rewards" ? rewards.refresh() : S.route === "quality" ? quality.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : bridge.refresh()]) : null);
 
 // refreshMoves reads the account's deposits and withdrawals, for the pages that list them.
 const showsMoves = () => S.route === "wallet" || S.route === "funds";
@@ -669,7 +679,7 @@ async function refreshWaiting() {
   const states = [];
   try { for (let i = 0; i < seqs.length; i += 100) states.push(...await api(`api/op/v1/orders?seq=${seqs.slice(i, i + 100).join(",")}`)); } catch { return; /* asked again at the next tick */ }
   const orders = loadOrders();
-  const news = applyStates(orders, states, seqs, settled);
+  const news = applyStates(orders, states, seqs, settled).filter(({ o }) => !gridOf(o)); // its card counts what a grid trades
   saveOrders(orders);
   for (const { o, good, ended } of news.slice(-3)) {
     const u = unit(o);
@@ -725,7 +735,7 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
-    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), money.refresh(), showsMoves() || S.route === "fees" || S.route === "rewards" || S.route === "accounts" || S.route === "vaults" || S.route === "check" || S.route === "convert" ? refreshMarket() : null]);
+    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), money.refresh(), showsMoves() || S.route === "fees" || S.route === "rewards" || S.route === "quality" || S.route === "accounts" || S.route === "vaults" || S.route === "record" || S.route === "check" || S.route === "proofs" || S.route === "convert" || S.route === "whatif" ? refreshMarket() : null]);
     await refreshElsewhere();
     await refreshNotices();
     await refreshVoided();
@@ -734,6 +744,7 @@ async function tick() {
     renderChrome();
     if (Date.now() - scrolled < 400) { /* never under a moving page: the next tick draws it */ }
     else if (!document.querySelector(".modal-wrap:not([hidden])") && !typing()) draw(true);
+    else if (views[S.route].again) views[S.route].again();
     else if (S.route === "trade" || S.route === "futures" || S.route === "convert") { // typing: keep the form, but not old prices
       S.refreshTicket?.();
       redraw("programs", programs);
@@ -773,12 +784,13 @@ function renderWarning() {
       "The risk council has stopped trading and payouts for safety. You can still cancel orders and ask for your exit. The clocks of exit requests stand still meanwhile."))] : []));
   }
   renderGuard();
+  auto.notice($("autoAlert"), !!S.key);
   if (text === warned.text) return;
   warned.text = text;
   const box = $("marginAlert");
   box.hidden = !w;
   box.replaceChildren(...(w ? [h("div", { class: `note ${level === WARN ? "warn" : "bad"}`, "data-level": level }, h("div", {},
-    h("b", {}, `${w.title}. `), w.have, " ", w.act, h("div", { class: "small" }, w.risk),
+    h("b", {}, `${w.title}. `), w.have, " ", w.act, h("div", { class: "small", "data-both": "" }, w.risk),
     h("div", { class: "links" }, h("a", { href: "#/futures" }, level === BELOW ? "See your positions" : "Close part of a position"), h("a", { href: "#/funds" }, "Deposit"), phone.offered() && !phone.on() ? h("button", { class: "btn-link", type: "button", onclick: () => phone.open() }, "Warn me on my phone too") : null)))] : []));
 }
 
@@ -837,9 +849,23 @@ function renderChrome() {
     h("div", {}, h("b", {}, "Batch "), st && !st.error ? `#${st.batch}` : "…"),
     h("div", {}, st?.frozen ? "Vault frozen" : st?.paused ? "Paused" : st && !st.error && st.batchTime ? `Updated ${fmt.ago(Date.now() / 1000 - st.batchTime)} ago` : ""),
     h("div", { class: "mono" }, fmt.shortHex(S.cfg.vault, 4)));
-  $("futuresLink").hidden = !S.cfg.futures.length;
+  $("futuresLink").hidden = $("whatifLink").hidden = !S.cfg.futures.length;
   $("vaultsLink").hidden = !S.cfg.vaults;
+  $("recordLink").hidden = !S.cfg.record;
+  $("proofsLink").hidden = !S.cfg.proofs;
   document.querySelectorAll(".side a").forEach((a) => a.classList.toggle("active", a.dataset.route === S.route));
+  showEntry();
+}
+// showEntry scrolls the menu to the open page's entry if that is out of view: on a phone few of them fit beside each other.
+// Only when the page changed or an entry came or went, so that the menu stays where a reader scrolled it.
+let entry = "";
+function showEntry() {
+  const menu = document.querySelector(".side"), a = menu.querySelector("a.active"), now = `${S.route} ${menu.querySelectorAll("a:not([hidden])").length}`;
+  if (now === entry) return;
+  entry = now;
+  if (!a) return;
+  const m = menu.getBoundingClientRect(), e = a.getBoundingClientRect();
+  if (e.left < m.left || e.right > m.right || e.top < m.top || e.bottom > m.bottom) menu.scrollBy(e.left - m.left - (m.width - e.width) / 2, e.top - m.top - (m.height - e.height) / 2);
 }
 
 // ---------------------------------------------------------------- views
@@ -1063,7 +1089,14 @@ async function signOrder(key, acct, x, id, epoch) {
   // The epoch is signed too: after another operator took over, the orders from before are worth nothing.
   const { sig } = await signer.signOrder(key, S.cfg.chainId, S.cfg.vault, { ...o, epoch });
   return { body: { ...o, sig, ...(only ? { post: true } : {}) },
-    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...where, ...(pocket ? { pocket } : {}), ...(trig ? { trig: o.trig, below: o.below, ...other } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}), ...(until ? { until } : {}) } };
+    kept: { side, price: o.limit, qty: o.qty, ...(market ? { market } : {}), ...where, ...(pocket ? { pocket } : {}), ...(trig ? { trig: o.trig, below: o.below, ...other } : {}), ...(reduce ? { reduce: true } : {}), ...(by ? { by } : {}), ...(until ? { until } : {}), ...(trig ? {} : saw(number)) } };
+}
+// saw is the best offers of a market's book as this browser last read it, for the page Trade quality. An old book says
+// nothing about now.
+const FRESH = 10_000;
+function saw(number) {
+  const b = !number ? S.book : isCoin(S.cfg, number) ? S.books[number] : futures.market() === number ? futures.book() : null;
+  return b?.bids?.length && b.asks?.length && Date.now() - b.readAt < FRESH ? { seen: { bid: b.bids[0].price, ask: b.asks[0].price, at: b.readAt } } : {};
 }
 // keepReceipts puts sent orders into this browser's list. refreshElsewhere may have listed them in the meantime.
 // They belong to the account that signed them, also if another one is open by now.
@@ -1190,7 +1223,7 @@ function orderForm() {
   // tells says under the form what happens once the price is there. loss: it sells after a fall.
   const tells = (loss) => { tail.textContent = `${!byMarket ? "At its price it goes into the book at your own price, and what does not trade right away waits there." :
     loss ? "At its price it trades against the best offers in the book, at up to 5% below the trigger. What finds nobody waits in the book." :
-    "At its price it trades against the best offers in the book, at up to 2% beyond the trigger. What finds nobody is dropped."} No money is set aside for it while it waits.`; };
+    "At its price it trades against the best offers in the book, at most 2% worse than the trigger. What finds nobody is dropped."} No money is set aside for it while it waits.`; };
   const updateStop = (q) => {
     const w = wait();
     shown = null;
@@ -1294,11 +1327,24 @@ function orderForm() {
       refreshBook().then(() => draw());
     } catch (e) { toast(e.message, "bad"); }
   };
+  // spare is what is free on one side: tUSD for a buy, lots of the coin for a sale.
+  const spare = (side) => {
+    const o = { side, coin }, free = BigInt(held(o)), fut = side === 1 && futures.money(), have = fut?.open && fut.free < free ? fut.free : free;
+    const left = have - needs(others(), { ...o, lots: 0n, price: 0n }, rates(coin)).waiting;
+    return left <= 0n ? 0n : side === 1 ? left : left / BigInt(rates(coin).lot);
+  };
   const type = (t, label) => h("button", { type: "button", class: S.orderType === t ? "on" : "", onclick: () => { S.orderType = t; draw(); } }, label);
   const sides = h("div", { class: "seg", role: "tablist" },
       h("button", { type: "button", class: buy ? "on buy" : "", onclick: () => { S.side = 1; draw(); } }, `Buy ${sym}`),
       h("button", { type: "button", class: !buy ? "on sell" : "", onclick: () => { S.side = 0; draw(); } }, `Sell ${sym}`));
-  const kinds = h("div", { class: "seg many", role: "tablist" }, type("limit", "Limit order"), type("market", "Market order"), stopBy() ? type("stop", "Stop order") : null, type("more", "Advanced"));
+  const kinds = h("div", { class: "seg many", role: "tablist" }, type("limit", "Limit order"), type("market", "Market order"), stopBy() ? type("stop", "Stop order") : null, type("more", "Advanced"), type("auto", "Automatic"));
+  if (S.orderType === "auto") {
+    const { el, update: again } = auto.form({ id, u, key: S.box?.x, ready, book, spare, done: () => { refreshBook().then(() => draw()); },
+      own: () => waitingOrders(loadOrders()).filter((o) => !o.cancelled && !o.trig && marketOf(o) === id && describe(o, String).open) });
+    S.refreshTicket = again;
+    setTimeout(again, 0);
+    return h("div", { class: "card", id: "ticket" }, kinds, el);
+  }
   if (S.orderType === "more") {
     const { el, update: again } = advanced.form({ id, u, side: S.side, ready, spot: true, book, mark: () => null, most, pos: 0n,
       bad: ({ qty: q, price: p }) => { const o = { side: S.side, lots: q, price: p, coin }; return payable(o) ? "" : tooMuch(o, others()); },
@@ -1392,13 +1438,15 @@ async function cancelMany(fut, always = false) {
   const protects = (o) => o.fut && o.trig && o.reduce && !!futures.positionsNow()?.some((p) => p.market === o.fut && (p.pocket || 0) === (o.pocket || 0) && p.pos > 0 === (o.side === 0));
   try {
     await unlockKey(); // the orders of the trader's other devices are only known after that
-    const list = open(), stops = list.filter(protects), works = run.list().filter((p) => !p.ended && isFut(p) === fut && p.kind !== TRAIL);
+    const list = open(), stops = list.filter(protects), works = run.list().filter((p) => inBook(p, fut)), grids = works.filter((p) => p.kind === GRID), rules = works.filter((p) => p.kind === RULE);
     if (!list.length && !works.length) { toast("You have no orders waiting."); return; }
     let too = null;
     const n = list.length - stops.length, count = (k, what) => `${k} ${what}${k === 1 ? "" : "s"}`;
     if (!(await sure("cancelAll", "Cancel all your waiting orders?", [
       !list.length ? null : h("p", {}, `This takes your ${fut ? "futures" : S.cfg.coins?.length ? "spot" : "ZCD"} orders out of the book: ${count(n, "order")}${stops.length ? `, and ${count(stops.length, "stop")} of open positions only if you say so` : ""}. What has traded already stays traded.`),
-      works.length ? h("p", {}, "Your orders over time and your chasing orders stop too.") : null,
+      works.length > grids.length + rules.length ? h("p", {}, "Your orders over time and your chasing orders stop too.") : null,
+      grids.length ? h("p", {}, "Your grids stop too. The coins they hold stay in your account.") : null,
+      rules.length ? h("p", {}, "Your rules that buy or sell stop too. Rules that only make a position smaller stay.") : null,
       stops.length ? h("label", { class: "check" }, too = h("input", { type: "checkbox", checked: n ? null : true }), h("span", {}, "Also cancel the stop-loss and take-profit of my open positions")) : null], { confirm: "Cancel them" }, always || stops.length > 0))) return; // a stop never goes without a question
     for (const p of works) await run.stop(p.id);
     const key = await unlockKey(), acct = S.account.index, sign = (f) => async (q) => (await f(key, S.cfg.chainId, S.cfg.vault, q)).sig;
@@ -1416,7 +1464,8 @@ async function cancelMany(fut, always = false) {
     const all = loadOrders();
     for (const o of all) if (gone.includes(o.seq) && list.some((x) => x.seq === o.seq)) Object.assign(o, { cancelled: true, cancelUndone: undefined });
     saveOrders(all);
-    toast(!list.length ? "Stopped." : gone.length === 1 ? "One order cancelled." : `${gone.length} orders cancelled.`, "ok");
+    const done = all.filter((o) => o.cancelled && list.some((x) => x.seq === o.seq)).length; // also those that a grid took out
+    toast(!list.length ? "Stopped." : done === 1 ? "One order cancelled." : `${done} orders cancelled.`, "ok");
     refreshMarket()?.then(() => draw());
   } catch (e) { toast(e.message, "bad"); }
 }
@@ -1433,13 +1482,13 @@ function myOrders(fut = false) {
     } catch (e) { toast(e.message, "bad"); }
   };
   return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, fut ? "Your futures orders" : "Your orders"),
-      orders.some((o) => describe(o, String).open) || run.list().some((p) => !p.ended && isFut(p) === fut && p.kind !== TRAIL) ? h("button", { class: "btn-link small", type: "button", onclick: () => cancelMany(fut) }, "Cancel all") : null),
+      orders.some((o) => describe(o, String).open) || run.list().some((p) => inBook(p, fut)) ? h("button", { class: "btn-link small", type: "button", onclick: () => cancelMany(fut) }, "Cancel all") : null),
     orders.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Side"), h("th", { class: "num" }, "Price"), h("th", { class: "num" }, "Amount"), h("th", {}, "Result"), h("th", {})),
       orders.map((o) => ({ o, u: unit(o), ...describe(o, unit(o).amt, unit(o).sym) })).filter((x, i) => i < 10 || x.open || x.note).flatMap(({ o, u, result, note, open, batch }) => {
         return [h("tr", {},
           h("td", {}, h("span", { class: `tag ${o.side === 1 ? "buy" : "sell"}` }, o.side === 1 ? "Buy" : "Sell"),
-            o.trig ? h("div", { class: "muted small" }, !o.reduce ? "Stop order" : kindOf(o) === LOSS ? (o.by ? "Trailing stop" : "Stop-loss") : "Take-profit") : o.by ? h("div", { class: "muted small" }, "Chase") : o.reduce && !o.market ? h("div", { class: "muted small" }, "Reduce only") : null,
+            o.trig ? h("div", { class: "muted small" }, !o.reduce ? "Stop order" : kindOf(o) === LOSS ? (o.by ? "Trailing stop" : "Stop-loss") : "Take-profit") : o.by ? h("div", { class: "muted small" }, gridOf(o) ? "Grid" : "Chase") : o.reduce && !o.market ? h("div", { class: "muted small" }, "Reduce only") : null,
             o.pocket ? h("div", { class: "muted small" }, "Isolated") : null),
           h("td", { class: "num" }, o.trig ? h("div", {}, `${o.below ? "at or below" : "at or above"} ${trigUnit(o).price(o.trig)}`) : o.market ? h("div", { "data-say": "Market order" }, "Market") : null,
             h("div", { class: o.market || o.trig ? "muted small" : "" }, `${o.market || o.trig ? "worst " : ""}${u.price(o.price)}`)), h("td", { class: "num" }, fut || S.cfg.coins?.length ? `${u.amt(o.qty)} ${u.sym}` : u.amt(o.qty)),
@@ -1462,7 +1511,7 @@ const smallest = async () => {
 };
 const run = runner({ store: localStorage, locks: navigator.locks, words: (reason, p) => { const o = p && { ...p, fut: 0, ...named(S.cfg, p.fut) }; return words(reason, o, o && unit(o).sym); },
   place: () => (S.account?.found ? `zycord.program.${S.cfg.vault}.${S.account.index}` : null), open: () => !!S.key && !!S.account?.inTree,
-  tell: ({ p, good }) => { const text = advanced.told(p); toast(text, good ? "ok" : "bad"); alerts.tell(good ? "good" : "bad", text, "orders"); },
+  tell: ({ p, good, what }) => { const text = advanced.told(p, what); if (what !== "missed" && what !== "due") toast(text, good ? "ok" : "bad"); /* those two show above every page */ alerts.tell(good ? "good" : "bad", text, "orders"); },
   x: {
     sign: async (o) => (await signOrders([o]))[0],
     send: sendOrder,
@@ -1477,13 +1526,51 @@ const run = runner({ store: localStorage, locks: navigator.locks, words: (reason
     mark: markOf,
     pos: (market, pocket = 0) => { const list = futures.positionsNow(); return list ? list.find((p) => p.market === market && (p.pocket || 0) === pocket)?.pos || 0 : null; },
     least: smallest,
+    signMany: signOrders,
+    sendMany: async (signed) => { const rcs = await inParts(signed.map(({ body }) => ({ order: body })), (part) => post("api/op/v1/batch", part)); keepReceipts(signed, rcs); return rcs; },
+    cancelMany: async (seqs) => {
+      const key = await unlockKey(), acct = S.account.index, parts = [];
+      for (const seq of seqs) { const c = { acct, seq }; parts.push({ cancel: { ...c, sig: (await signer.signCancel(key, S.cfg.chainId, S.cfg.vault, c)).sig } }); }
+      const rcs = await inParts(parts, (part) => post("api/op/v1/batch", part)), all = loadOrders(acct);
+      for (const o of all) if (seqs.some((seq, i) => seq === o.seq && rcs[i].ok)) Object.assign(o, { cancelled: true, cancelUndone: undefined });
+      saveOrders(all, acct);
+    },
+    states: async (seqs) => { const out = []; for (let i = 0; i < seqs.length; i += 100) out.push(...await api(`api/op/v1/orders?seq=${seqs.slice(i, i + 100).join(",")}`)); return out; },
+    waiting: async (market) => {
+      const key = await unlockKey(), acct = S.account.index;
+      const listed = await askWaiting(acct, Math.floor(Date.now() / 1000), async (time) => (await signer.signWaiting(key, S.cfg.chainId, S.cfg.vault, { acct, time })).sig, (body) => post("api/op/v1/waiting", body));
+      const known = new Set(loadOrders(acct).filter((o) => o.ok && !o.elsewhere).map((o) => o.seq));
+      return (listed || []).filter((w) => w.market === market && !placeOf(w.acct || 0) && !w.trig && !known.has(w.seq));
+    },
+    traded: async (market, since) => {
+      const { x, y } = S.box, out = { bought: 0, sold: 0 };
+      for (let from = Math.max(0, Math.floor(since / 1000)); ;) {
+        const p = await api(`api/trades?x=${x}&y=${y}&from=${from}&to=${2 ** 50}`);
+        for (const t of p.trades || []) if (t.market === market) out[t.buy ? "bought" : "sold"] += t.qty;
+        if (!p.more) return out;
+        from = p.trades.at(-1).time + 1;
+      }
+    },
+    own: async ({ side, limit, fut }) => ownInTheWay(loadOrders(), { side, limit: Number(limit), ...named(S.cfg, fut) }),
+    fees: () => spotFees(),
+    time: () => clock(),
+    look: (pocket) => futures.look(pocket),
   } });
-const advanced = advancedOrders({ h, toast, run, sure, clock, unitOf: (market) => unit(named(S.cfg, market)), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw() });
+const spotFees = () => ({ maker: S.cfg.fees.tiers[0].spotMaker, taker: S.cfg.fees.tiers[0].spotTaker, den: S.cfg.fees.den });
+// inBook: "Cancel all" stops it. Regular purchases have nothing in the book, and a trailing stop or a rule that makes a position smaller protects it.
+const inBook = (p, fut) => !p.ended && isFut(p) === fut && p.kind !== TRAIL && p.kind !== REGULAR && !(p.kind === RULE && p.reduce);
+const gridOf = (o) => !!o.by && run.list().some((p) => p.id === o.by && p.kind === GRID);
+const auto = automaticTrading({ h, toast, run, sure, unitOf: (market) => unit(named(S.cfg, market)), tusd, limits: () => least ?? 1_000_000, fees: spotFees, worth: worthOf, dec: () => A().quote.decimals, veil: S.veil, unlock: unlockKey, draw: () => draw(),
+  other: (p) => { const e = accounts.list().find((a) => a.box.x === p.x); return e && { name: accountLabel(e, p.place.split(".").at(-1)), open: () => useAccount(e.box) }; } });
+// The markets whose price a rule can wait for: each coin once, though it can be a future and a coin to hold.
+const watched = () => (futures.marketsNow() || []).filter((m) => m.mark && marketNamed(m.id)).filter((m, i, all) => all.findIndex((x) => marketNamed(x.id).symbol === marketNamed(m.id).symbol) === i).map((m) => m.id);
+const rule = rulesForm({ h, toast, run, sure, unitOf: (market) => unit(named(S.cfg, market)), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw(), veil: S.veil, watched, look: (pocket) => futures.look(pocket) });
+const advanced = advancedOrders({ h, toast, run, sure, clock, unitOf: (market) => unit(named(S.cfg, market)), tusd, limits: () => least ?? 1_000_000, unlock: unlockKey, draw: () => draw(), own: { [REGULAR]: auto, [GRID]: auto, [RULE]: rule } });
 const programs = () => advanced.card(!!S.key);
 
 const convert = convertPage({ h, S, coins, tusd, needAccount, rows: () => wallet.rows(), book: () => S.book, refreshBook, least: () => least ?? 0, ask, modal, waiting, unlock: unlockKey, unopened: notOpened, place: sendOne, draw: () => draw() });
 views.convert = () => { smallest(); return convert(); };
-addEventListener("beforeunload", (e) => { if (run.running().length && S.key) e.preventDefault(); }); // the browser asks before it closes the page
+addEventListener("beforeunload", (e) => { if (S.key && run.running().some((p) => p.kind !== REGULAR || hurry(p, Date.now()))) e.preventDefault(); }); // the browser asks before it closes the page
 
 // ---------------------------------------------------------------- futures
 
@@ -1508,6 +1595,7 @@ const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts,
 
 const wallet = walletPage({ h, S, assets, worthOf, tusd, needAccount, currency: money, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts, ownCard: () => own.card() });
 views.wallet = wallet.view;
+views.whatif = whatIfPage({ h, S, tusd, currency: money, modal, futures, orders: () => loadOrders(), rows: () => wallet.rows(), spot: SPOT, worthOf }).view;
 views.phone = phone.view;
 
 // sendWithdrawal signs a withdrawal of `v` units of one asset, sends it and keeps it. A coin's are lots.
@@ -1680,11 +1768,15 @@ const accounts = subAccounts({ h, S, api, act, ask, modal, toast, draw, coins, o
   secondFactor: () => sf.isProtected(S.box), backup: downloadBackup, switchTo: useAccount, restore: () => restoreKey(), rows: () => wallet.rows(), withdraw: sendWithdrawal, loadWithdrawals, saveWithdrawals });
 views.accounts = accounts.view;
 
-const vaults = sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, live, accounts, openKey, seal, generate, switchTo: useAccount, ownWallet: () => own.on() });
+const vaults = sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, live, accounts, openKey, seal, generate, switchTo: useAccount, ownWallet: () => own.on(), more: (r) => record.ofRound(r) });
 views.vaults = vaults.view;
 
 const check = checkPage({ h, S, api, draw: () => draw(true), toast, assets, live, contracts });
 views.check = check.view;
+views.tax = taxPage({ h, S, api, draw: () => draw(true), toast, live }).view;
+
+const proofs = proofsPage({ h, S, api, draw: () => fresh(), toast, contracts, live });
+views.proofs = proofs.view;
 
 const own = passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, assets, seal: ks.seal, keep: accounts, phrase,
   signedIn: async (box, key) => { keepBox(box); S.key = key; await refreshAccount(); draw(); },
@@ -1716,6 +1808,10 @@ const referrals = referralsPart({ h, S, api, post, zcd, tusd, unlockKey, toast, 
   sign: (key, r) => signer.signReferral(key, S.cfg.chainId, S.cfg.vault, r) });
 const rewards = rewardsPage({ h, S, api, tusd, referrals, needAccount, draw });
 views.rewards = rewards.view;
+const record = recordPage({ h, S, api, post, ask, modal, toast, draw, signer, unlockKey, needAccount, tusd, live });
+views.record = record.view;
+const quality = qualityPage({ h, S, api, tusd, needAccount, sent: () => loadOrders(), clock, draw });
+views.quality = quality.view;
 
 views.fees = () => {
   const den = S.cfg.fees.den;
@@ -1855,7 +1951,7 @@ views.status = () => {
 
 // ---------------------------------------------------------------- the foot of the page and what it leads to
 
-const has = (route) => Boolean(views[route]) && (route !== "futures" || S.cfg.futures.length > 0) && (route !== "vaults" || Boolean(S.cfg.vaults)) && (route !== "phone" || phone.offered());
+const has = (route) => Boolean(views[route]) && ((route !== "futures" && route !== "whatif") || S.cfg.futures.length > 0) && (route !== "vaults" || Boolean(S.cfg.vaults)) && (route !== "record" || Boolean(S.cfg.record)) && (route !== "proofs" || Boolean(S.cfg.proofs)) && (route !== "phone" || phone.offered());
 Object.assign(views, infoPages({ h, has, days: () => fmt.ago(S.cfg.exitDelay) }));
 
 // ---------------------------------------------------------------- router
@@ -1875,8 +1971,9 @@ function draw(soft = false) {
   if (spotPanels.held() || futures.held()) return; // a panel in the reader's hand stays there: the next tick draws the page
   const view = $("view");
   const [r, part] = (location.hash.replace(/^#\/?/, "") || "start").split(/[?/]/);
-  S.route = views[r] ? r : "start";
+  S.route = views[r] && (r !== "record" || S.cfg?.record) ? r : "start";
   if (soft && (S.route === "escape" || views[S.route].still)) return; // a text that does not change
+  if (soft && views[S.route].again?.()) return; // it brings itself up to date where it stands
   const y = window.scrollY;
   const had = document.activeElement, focusVisible = had?.matches(":focus-visible"), kept = {}, menu = had?.dataset?.coin;
   if (soft) view.querySelectorAll("input[data-keep]").forEach((i) => { kept[i.dataset.keep] = i.type === "checkbox" ? i.checked : i.value; });

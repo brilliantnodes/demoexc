@@ -6,7 +6,7 @@ import * as fmt from "./format.js";
 const WHO = "zycord.shared.wallet.v1"; // the Zycord wallet's address, the same as on the page of shared vaults
 const EVERY = 4000, RECEIPT = 3000, PATIENCE = 200; // ms, and how many times to look for a transaction
 
-const WALLET = /^0x02[0-9a-f]{62}$/;
+const WALLET = /^0x0[27][0-9a-f]{62}$/;
 
 const big = (v) => BigInt(v ?? 0);
 const least = (...v) => v.reduce((a, b) => (b < a ? b : a));
@@ -194,7 +194,7 @@ export function dollarBridge({ h, S, api, act, ask, waiting, toast, draw, coins,
       const where = inward ? (own ? own.value.trim().toLowerCase() : who()) : address(to.value);
       if (bad) { err.textContent = bad; return; }
       if (have !== null && v > have) { err.textContent = "Your wallet does not hold that much."; return; }
-      if (inward && live() && !WALLET.test(where)) { err.textContent = "A Zycord wallet's address is 0x02 and 62 more letters and digits."; return; }
+      if (inward && live() && !WALLET.test(where)) { err.textContent = "A Zycord wallet's address is 0x02 or 0x07 and 62 more letters and digits."; return; }
       if (!inward && !where) { err.textContent = "An address there is 0x and 40 letters and digits."; return; }
       err.textContent = "";
       await run(inward ? "The dollars are on their way to your Zycord wallet." : "The dollars are on their way out.", async () => {

@@ -40,6 +40,14 @@ export async function domain(chainId, vault) {
   return call(s.domain, chainId, vault).domain;
 }
 
+// checkRecords checks a file with an account's records (internal/ledger) and says what is in it. progress(done) hears how many
+// of its batches are checked.
+export async function checkRecords(file, chainId, vault, progress = () => {}) {
+  const s = await loadSigner(), out = JSON.parse(await s.checkRecords(JSON.stringify(file), String(chainId), vault, progress));
+  if (out.error) throw new Error(out.error);
+  return out;
+}
+
 export async function signOrder(key, chainId, vault, order) {
   const s = await loadSigner();
   return call(s.signOrder, key, chainId, vault, JSON.stringify(order));
@@ -78,4 +86,35 @@ export async function signCancelAll(key, chainId, vault, r) {
 export async function signAlerts(key, chainId, vault, r) {
   const s = await loadSigner();
   return call(s.signAlerts, key, chainId, vault, JSON.stringify(r));
+}
+
+// A trader's record (web/signer/ring.go). body is {proof, keys}: a statement or proof, and the keys of its whole crowd.
+export async function prove(key, chainId, vault, body) {
+  const s = await loadSigner();
+  return call(s.prove, key, chainId, vault, JSON.stringify(body));
+}
+
+export async function checkUnnamed(chainId, vault, body) {
+  const s = await loadSigner();
+  return call(s.checkUnnamed, chainId, vault, JSON.stringify(body));
+}
+
+export async function crowdPart(chainId, vault, body) {
+  const s = await loadSigner();
+  return call(s.crowdPart, chainId, vault, JSON.stringify(body));
+}
+
+export async function mark(key, chainId, vault) {
+  const s = await loadSigner();
+  return call(s.mark, key, chainId, vault);
+}
+
+export async function signNamed(key, chainId, vault, named) {
+  const s = await loadSigner();
+  return call(s.signNamed, key, chainId, vault, JSON.stringify(named));
+}
+
+export async function checkNamed(chainId, vault, { acct, name, at, x, y, sig }) {
+  const s = await loadSigner();
+  return call(s.checkNamed, chainId, vault, JSON.stringify({ acct, name, at }), x, y, sig);
 }

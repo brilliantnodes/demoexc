@@ -43,7 +43,7 @@ export function span(sec) {
 }
 
 // sharedVaults builds the page out of what app.js hands it.
-export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, live, accounts, openKey, seal, generate, switchTo, ownWallet = () => false, store = globalThis.localStorage }) {
+export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, live, accounts, openKey, seal, generate, switchTo, ownWallet = () => false, more = () => null, store = globalThis.localStorage }) {
   const V = { data: null, at: 0, error: "" };
   const usd = (v, keep = 2) => fmt.fromUnits(v, coins()[1].decimals, keep);
   const zcd = (v) => fmt.fromUnits(v, coins()[0].decimals);
@@ -212,6 +212,7 @@ export function sharedVaults({ h, S, api, act, ask, modal, toast, draw, coins, l
       h("dl", { class: "kv" },
         h("dt", {}, "Leader"), h("dd", {}, leader(r)),
         r.mine ? null : [h("dt", {}, "Their rounds before"), h("dd", {}, past(r))],
+        more(r),
         h("dt", {}, "Trades for"), h("dd", {}, `${r.length} days`),
         when(r),
         h("dt", {}, "Paid in"), h("dd", {}, r.state === "open" ? `${usd(total(r), 0)} of ${usd(r.most, 0)} ${c[1].symbol}` : `${usd(total(r), 0)} ${c[1].symbol}`),

@@ -1,0 +1,41 @@
+/* "Live proofs" (js/proofspage.js). */
+.proof-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.proof-tile { background: var(--soft); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.proof-tile .figure { font-family: var(--display); font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* The list scrolls in its card instead of making the page wider than a tablet. */
+main:has(> #proofs) { min-width: 0; }
+#proofList .table-wrap { margin-top: 14px; }
+#proofList .row-btns { flex-wrap: wrap; }
+.batch-row { cursor: pointer; }
+.batch-row:hover td, .batch-row.on td { background: var(--hover); }
+.batch-row .own { margin-left: 8px; }
+.batch-row .pill { white-space: nowrap; }
+.batch-row[data-state="ok"] .pill.ok::before { content: "✓"; }
+.batch-row[data-state="bad"] .pill.bad::before { content: "✗"; }
+.batch-more > td { background: var(--soft); padding: 16px; white-space: normal; }
+.batch-in .mono { overflow-wrap: anywhere; }
+.batch-in .row-btns { flex-wrap: wrap; }
+.batch-in { max-width: 860px; }
+.ticks { list-style: none; margin: 0 0 14px; padding: 0; }
+.ticks li { padding-left: 24px; position: relative; margin-bottom: 5px; }
+.ticks li::before { position: absolute; left: 0; font-weight: 700; }
+.ticks .yes::before { content: "✓"; color: var(--ok); }
+.ticks .no { color: var(--bad); font-weight: 600; }
+.ticks .no::before { content: "✗"; }
+#forged mark { background: var(--bad); color: #fff; border-radius: 3px; padding: 0 2px; }
+#proofMeans ul { padding-left: 18px; margin: 10px 0 14px; }
+#proofMeans li { margin-bottom: 4px; }
+#proofAlone pre.cli { margin: 0 0 6px; }
+#proofAlone .step-by { margin-top: 18px; }
+#proofAlone code { overflow-wrap: anywhere; }
+.live-dot::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--ok); animation: live-dot 2s ease-in-out infinite; }
+@keyframes live-dot { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .live-dot::before { animation: none; } }
+@media (max-width: 760px) {
+  .proof-tiles { grid-template-columns: 1fr 1fr; }
+  #batches .wide { display: none; }
+  #batches th { white-space: normal; }
+  .batch-in .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+  #batches :is(td, th) { padding: 8px 6px; font-size: 13px; }
+  .batch-more > td { padding: 14px 8px !important; }
+}

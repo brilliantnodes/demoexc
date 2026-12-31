@@ -27,7 +27,7 @@ export function infoPages({ h, has, days }) {
     ].map((x) => h("li", {}, x))), p("Until then a trade can still be undone, and the page tells you if that happens.")),
     card("Who decides", p("A council of seven seats sets the markets and the limits, appoints the operators, and can pause the exchange or block a wallet. It cannot send your money to anybody else, and it cannot change the vault's program.")),
     card("How far it is", p("This is a demo of software in development, not an exchange. The tokens are made up, there was no outside audit, and nobody runs an exchange with it."),
-      h("div", { class: "row-btns start" }, to("status", "Demo status"), has("check") ? to("check", "Check it yourself") : null, to("risk", "Risk warning"))));
+      h("div", { class: "row-btns start" }, to("status", "Demo status"), has("check") ? to("check", "Check it yourself") : null, has("proofs") ? to("proofs", "Live proofs") : null, to("risk", "Risk warning"))));
 
   const qa = (question, ...answer) => h("details", {}, h("summary", {}, question), p(...answer));
   const questions = () => pageOf("Questions and answers", "Short answers about an exchange built with this software. This demo is not one.",

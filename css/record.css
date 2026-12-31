@@ -1,0 +1,16 @@
+/* The page Track record (js/record.js). */
+#openProof { margin-top: 18px; }
+#record .says { max-width: 620px; }
+#record .limits ul { margin: 0; padding-left: 20px; }
+#record .limits li { margin-bottom: 4px; }
+#recordList td { vertical-align: top; }
+@media (max-width: 760px) {
+  #results :is(th, td) { padding-left: 4px; padding-right: 4px; font-size: 13px; }
+  #results td:last-child.num span { white-space: normal; }
+  #recordList tr:first-child { display: none; }
+  #recordList :is(tbody, tr, td), #recordList { display: block; border: 0; padding: 0; }
+  #recordList tr { padding: 12px 0; border-top: 1px solid var(--line); }
+  #recordList td + td { margin-top: 6px; }
+}
+#recordList td:last-child { white-space: nowrap; }
+@media (min-width: 761px) { #withoutName .g3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr); gap: 12px; } }

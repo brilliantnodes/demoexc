@@ -201,6 +201,7 @@ export function checkPage({ h, S, api, draw, toast, assets, live, contracts }) {
       c.batch ? h("dl", { class: "kv longs" }, h("dt", {}, "Batch"), h("dd", {}, `#${c.batch}`), h("dt", {}, "Made"), h("dd", {}, fmt.when(c.batchTime)),
         h("dt", {}, "Proof"), h("dd", {}, live() ? h("span", { class: "pill ok" }, "Accepted by the vault") : h("span", { class: "pill grey" }, "Simulated")),
         h("dt", {}, "Root"), long(c.root)) : h("div", { class: "empty" }, "No batch yet."),
+      S.cfg.proofs ? h("p", {}, h("a", { href: "#/proofs", id: "toProofs" }, "Let your own browser check the proofs")) : null,
       limits(["The vault takes a batch only with a mathematical proof that it follows the rules: no balance out of nothing, and no order or withdrawal without the signature of the account's trading key. The contract checks the proof itself.",
         "Two things need no such signature: an exit that the owner's wallet asked the vault for, and the forced closing of futures positions under the rules.",
         "The root is one number that stands for all accounts and balances after the batch."],
