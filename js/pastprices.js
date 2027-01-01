@@ -2,15 +2,16 @@
 // read in the browser and goes nowhere. Every source gives candles [{ time, open, high, low, close }], oldest first and
 // without gaps; time is the start of a candle in seconds.
 
-const DAY = 86400;
+const DAY = 86400, WEEK = 7 * DAY;
 export const MOST = 60_000; // candles in one test
 export const LEAST = 60;    // fewer say nothing
 
-// coarser joins candles into longer ones of `step` seconds, which start at whole steps (UTC).
+// coarser joins candles into longer ones of `step` seconds, which start at whole steps (UTC). Weeks start on Monday.
+const start = (t, step) => t - ((t - (step === WEEK ? 4 * DAY : 0)) % step); // 1 January 1970 was a Thursday
 export function coarser(candles, step) {
   const out = [];
   for (const c of candles) {
-    const time = c.time - (c.time % step), last = out.at(-1);
+    const time = start(c.time, step), last = out.at(-1);
     if (last?.time === time) { last.high = Math.max(last.high, c.high); last.low = Math.min(last.low, c.low); last.close = c.close; }
     else out.push({ time, open: c.open, high: c.high, low: c.low, close: c.close });
   }
@@ -32,13 +33,47 @@ export function whole(candles, step) {
 
 export const EXAMPLES = [["rising", "A rising market"], ["falling", "A falling market"], ["sideways", "A market that goes up and down"]];
 const FROM = Date.UTC(2021, 0, 1) / 1000, TO = Date.UTC(2027, 0, 1) / 1000, H4 = 14400;
+// Shorter candles than 4 hours are cut out of the longer ones: into how long ones, and for how many of the last days, so that they fit
+// into one test.
+const CUTS = [[3600, Infinity], [900, 600], [300, 200], [60, 40]];
+const SEEDS = { rising: 15, falling: 32, sideways: 21 };
 
-// example makes six years of prices in steps of 4 hours. They are the same each time: chance with a fixed start.
-export function example(which) {
-  let s = { rising: 15, falling: 32, sideways: 21 }[which];
+// dice gives chance with a fixed start: numbers around 0 that lie as on a bell curve, the same ones each time.
+function dice(s) {
   const chance = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const bell = () => Math.sqrt(-2 * Math.log(1 - chance())) * Math.cos(2 * Math.PI * chance());
-  const drift = { rising: 0.00013, falling: -0.0001, sideways: 0 }[which], out = [];
+  return () => Math.sqrt(-2 * Math.log(1 - chance())) * Math.cos(2 * Math.PI * chance());
+}
+
+// cut splits a candle into `parts` shorter ones that belong to it: they start and end where it does, and reach its highest and its
+// lowest price, so that joined again they are the same candle. Between its two ends the price walks by chance.
+function cut({ time, open, high, low, close }, parts, step, seed) {
+  const bell = dice(Math.imul(seed + step, 0x9e3779b1) ^ Math.imul(time / 60, 0x85ebca6b)), far = (high - low) / 1.6 / Math.sqrt(parts); // 1.6: how much wider such a walk is than a usual step of it
+  const walk = [0];
+  for (let i = 0; i < parts; i++) walk.push(walk[i] + far * bell());
+  const inside = (p) => Math.min(high, Math.max(low, p > high ? 2 * high - p : p < low ? 2 * low - p : p));
+  const at = walk.map((w, i) => (i === 0 ? open : i === parts ? close : inside(open + ((close - open) * i) / parts + w - (walk[parts] * i) / parts)));
+  const out = at.slice(1).map((end, i) => ({ time: time + i * step, open: at[i], close: end, high: Math.min(high, Math.max(at[i], end) + Math.abs(bell()) * far * 0.5), low: Math.max(low, Math.min(at[i], end) - Math.abs(bell()) * far * 0.5) }));
+  out.reduce((a, b) => (Math.max(b.open, b.close) > Math.max(a.open, a.close) ? b : a)).high = high;
+  out.reduce((a, b) => (Math.min(b.open, b.close) < Math.min(a.open, a.close) ? b : a)).low = low;
+  return out;
+}
+
+// example makes the prices of a made-up market in candles of `step`: six years, or for short candles the last days of them. They
+// are the same each time, and the same market whatever the length of its candles.
+export function example(which, step) {
+  const [base, days] = (step < H4 && CUTS.find(([s]) => step % s === 0)) || [H4, Infinity];
+  let list = market(which).filter((c) => c.time >= TO - days * DAY), long = H4;
+  for (const [s] of CUTS) {
+    if (s < base) break;
+    list = list.flatMap((c) => cut(c, long / s, s, SEEDS[which]));
+    long = s;
+  }
+  return step === long ? list : coarser(list, step);
+}
+
+// market makes the six years in candles of 4 hours.
+function market(which) {
+  const bell = dice(SEEDS[which]), drift = { rising: 0.00013, falling: -0.0001, sideways: 0 }[which], out = [];
   let x = Math.log(1000), wild = 0.011, lean = 0;
   for (let time = FROM; time < TO; time += H4) {
     const open = Math.exp(x);
@@ -54,18 +89,22 @@ export function example(which) {
 // ---------------------------------------------------------------- this exchange's prices
 
 const ASK = 1000; // the most candles of one answer (specs/operator-v0.13.md)
+const HAS = [DAY, H4, 3600, 900, 300, 60]; // the lengths it has; the three shortest for the last week only
 
 // traded reads a market's candles of `step` from the exchange, newest first, as many as a test takes. price(raw) turns the
-// exchange's whole numbers into plain ones.
+// exchange's whole numbers into plain ones. A length that the exchange does not have is joined from the next shorter one. The
+// candle that still runs is left out: nobody knows yet how it ends.
 export async function traded({ api, market, step, price, now = Date.now() / 1000, most = 9 * ASK }) {
-  const out = [];
+  const out = [], by = HAS.find((s) => step % s === 0), since = by < 3600 ? now - WEEK : 0;
   for (let to = Math.floor(now); out.length < most;) {
-    const from = Math.max(0, to - ASK * step), part = await api(`api/op/v1/candles/${market}?step=${step}&from=${from}&to=${to}`);
+    const from = Math.max(0, to - ASK * by), part = await api(`api/op/v1/candles/${market}?step=${by}&from=${from}&to=${to}`);
     out.unshift(...part.filter((c) => !out.length || c.time < out[0].time));
-    if (!from || !part.length) break;
+    if (!from || (!part.length && (!since || from < since))) break; // in minutes a quiet night is no end
     to = from - 1;
   }
-  return whole(out.map((c) => ({ time: c.time, open: price(c.open), high: price(c.high), low: price(c.low), close: price(c.close) })), step);
+  const list = coarser(out.map((c) => ({ time: c.time, open: price(c.open), high: price(c.high), low: price(c.low), close: price(c.close) })), step), end = start(Math.floor(now), step), { close } = list.at(-1) ?? {};
+  if (list.length && list.at(-1).time < end) list.push({ time: end, open: close, high: close, low: close, close });
+  return whole(list, step).filter((c) => c.time < end);
 }
 
 // ---------------------------------------------------------------- a file of the reader's own

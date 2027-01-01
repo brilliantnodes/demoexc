@@ -3,10 +3,11 @@
 //
 // A list of conditions is a list of boxes, and a box a list of conditions: everything in a box has to be true at the same
 // moment ("And"), and one box is enough ("Or").
-import { average, bands, smooth, strength, trend } from "./chartmath.js";
+import { average, bands, smooth, strength, trend, weighted } from "./chartmath.js";
 
 export const AVERAGE = "average", TWO = "two", RSI = "rsi", MACD = "macd", BANDS = "bands", MOVE = "move", HIGH = "high", LEVEL = "level";
 export const GAIN = "gain", LOSS = "loss", TRAIL = "trail", HELD = "held"; // about the coins that were bought: for selling only
+export const SIMPLE = "simple", EXPONENTIAL = "exponential", WEIGHTED = "weighted"; // the kinds of average, `avg` of a condition
 export const ABOVE = "above", BELOW = "below", UP = "up", DOWN = "down"; // up, down: it crosses
 
 const WAITS = [GAIN, LOSS, TRAIL]; // alone in its box, such a condition is a waiting order
@@ -22,8 +23,8 @@ const of = (list) => (i) => list[i], level = (v) => () => v;
 // Each study: `warm` is how many candles it needs before it says anything, and `make` gives a function that says for
 // candle i, at its end, whether it is true. t is what was bought: { price, top, at }.
 const RULES = {
-  [AVERAGE]: { warm: (c) => c.n - 1, make: (c, d) => sides(c.how, of(d.close), of(d.line(c.exp, c.n))) },
-  [TWO]: { warm: (c) => Math.max(c.n, c.m) - 1, make: (c, d) => sides(c.how, of(d.line(false, c.n)), of(d.line(false, c.m))) },
+  [AVERAGE]: { warm: (c) => c.n - 1, make: (c, d) => sides(c.how, of(d.close), of(d.line(c.avg, c.n))) },
+  [TWO]: { warm: (c) => Math.max(c.n, c.m) - 1, make: (c, d) => sides(c.how, of(d.line(c.avg, c.n)), of(d.line(c.avg, c.m))) },
   [RSI]: { warm: (c) => c.n, make: (c, d) => sides(c.how, of(d.once(`rsi${c.n}`, () => strength(d.close, c.n))), level(c.at)) },
   [MACD]: { warm: () => 33, make: (c, d) => { const t = d.once("macd", () => trend(d.close)); return sides(c.how, of(t.line), of(t.signal)); } },
   [BANDS]: { warm: () => 19, make: (c, d) => { const b = d.once("bands", () => bands(d.close)); return sides(c.how, of(d.close), of(c.how === BELOW ? b.low : b.high)); } },
@@ -51,23 +52,37 @@ function edges(v, n, high) {
   return out;
 }
 
+const MEANS = { [SIMPLE]: average, [EXPONENTIAL]: smooth, [WEIGHTED]: weighted };
+
 // data are the columns of the candles, and what was made of them once.
 function data(candles) {
   const made = new Map();
   const once = (key, make) => { if (!made.has(key)) made.set(key, make()); return made.get(key); };
   const d = { once, close: candles.map((c) => c.close), high: candles.map((c) => c.high), low: candles.map((c) => c.low) };
-  d.line = (exp, n) => once(`${exp ? "e" : "a"}${n}`, () => (exp ? smooth : average)(d.close, n));
+  d.line = (avg, n) => once(`${avg}${n}`, () => MEANS[avg](d.close, n));
   return d;
 }
 
 // lines are the averages and bands that a study looks at, for the chart.
 export function lines(candles, boxes) {
   const d = data(candles), out = new Map();
-  const put = (exp, n) => out.set(`${exp}${n}`, { exp, n, v: d.line(exp, n) });
+  const put = (avg, n) => out.set(`${avg}${n}`, { avg, n, v: d.line(avg, n) });
   for (const c of boxes.flat()) {
-    if (c.kind === AVERAGE) put(!!c.exp, c.n);
-    if (c.kind === TWO) { put(false, c.n); put(false, c.m); }
+    if (c.kind === AVERAGE || c.kind === TWO) put(c.avg, c.n);
+    if (c.kind === TWO) put(c.avg, c.m);
     if (c.kind === BANDS) { const b = bands(d.close); out.set("high", { band: true, v: b.high }); out.set("low", { band: true, v: b.low }); }
+  }
+  return [...out.values()];
+}
+
+// panels are the studies with a scale of their own, for below the chart: RSI with the numbers it is held against, and MACD.
+export function panels(candles, boxes) {
+  const close = candles.map((c) => c.close), out = new Map();
+  for (const c of boxes.flat()) {
+    if (c.kind === MACD) out.set(MACD, { kind: MACD, ...trend(close) });
+    if (c.kind !== RSI) continue;
+    if (!out.has(c.n)) out.set(c.n, { kind: RSI, n: c.n, v: strength(close, c.n), levels: [] });
+    if (!out.get(c.n).levels.includes(c.at)) out.get(c.n).levels.push(c.at);
   }
   return [...out.values()];
 }
@@ -76,6 +91,20 @@ export function lines(candles, boxes) {
 export const warmth = (boxes) => Math.max(0, ...boxes.flat().map((c) => RULES[c.kind].warm(c) + (c.how === UP || c.how === DOWN ? 1 : 0)));
 
 const year = (t) => new Date(t * 1000).getUTCFullYear();
+
+// signals looks at a study by itself: at the end of which candles it began to be true, and whether it is true at the end of the
+// last one. from is the first candle that could be judged. null: there are too few.
+export function signals(candles, boxes) {
+  const d = data(candles), all = boxes.map((b) => b.map((c) => RULES[c.kind].make(c, d))), from = warmth(boxes), at = [];
+  if (from >= candles.length) return null;
+  let now = false;
+  for (let i = from; i < candles.length; i++) {
+    const was = now;
+    now = all.some((b) => b.every((is) => is(i)));
+    if (now && !was) at.push(i);
+  }
+  return { from, at, now };
+}
 
 // run tests a study. candles: [{ time, open, high, low, close }], oldest first, without gaps.
 //   buy, sell     boxes of conditions; no box in sell: it buys once and keeps

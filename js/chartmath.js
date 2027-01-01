@@ -22,6 +22,16 @@ export function smooth(v, n) {
   });
 }
 
+// weighted is the weighted average: the newest of the last n prices counts n times, the one before it n-1 times, the oldest once.
+export function weighted(v, n) {
+  let sum = 0, all = 0; // of the last n: their sum, and their sum with the weights
+  return v.map((x, i) => {
+    all += n * x - sum;
+    sum += x - (i >= n ? v[i - n] : 0);
+    return i >= n - 1 ? all / ((n * (n + 1)) / 2) : null;
+  });
+}
+
 // bands are Bollinger's: the average of n, and k standard deviations above and below it.
 export function bands(v, n = 20, k = 2) {
   const mid = average(v, n);
