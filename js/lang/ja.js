@@ -2140,7 +2140,7 @@ export default {
     "Hide my balances": "残高を隠す",
     "Show my balances": "残高を表示する",
     "Dots in place of your amounts. The eye at the top of every page does the same.": "金額の代わりに点を表示します。各ページ上部の目のマークも同じ働きをします。",
-    "What we know about you": "あなたについて当取引所が把握している情報",
+    "What we know about you": "あなたについて把握している情報",
     "What is stored, where, and what everybody can see.": "何がどこに保存され、何が誰にでも見えるか。",
     "Read": "読む",
     "Delete what this browser keeps": "このブラウザが保存しているものを削除",
