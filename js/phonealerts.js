@@ -210,6 +210,7 @@ export function phoneAlerts({ h, S, post, modal, toast, prefs, book, unlock, sig
         on() ? [h("div", { class: "note ok", id: "alertsHere" }, h("div", {}, "This device gets alerts.")), ticks(change),
           h("p", {}, button("btn-link small", "Send a test", test), " · ", button("btn-link small", "Turn off on this device", act(turnOff)))] :
           why === "home" ? appleSteps() : why ? h("div", { class: "note info" }, why) : [ticks(), button("btn", "Turn on for this device", act(turnOn))],
+        S.cfg.heirs ? h("p", { class: "small" }, "If your heir asks for this account, all its devices are told, whatever you choose here.") : null,
         h("p", { class: "mt" }, button("btn btn-ghost", "Add a phone", act(addPhone), st?.devices.length >= 10)),
         st ? [h("h3", { class: "mt" }, "Your devices"), st.devices.length ? h("ul", { class: "small", id: "devices" }, st.devices.map((d) => h("li", {}, h("span", { translate: "no" }, d.name), d.id === mine ? h("b", {}, " (this one)") : "", " ",
           button("btn-link small", "Remove", act(() => (d.id === mine ? leave(d.id) : ask({ do: "remove", id: d.id }))))))) : h("p", { class: "muted small" }, "None yet.")] :

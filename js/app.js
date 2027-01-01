@@ -34,6 +34,7 @@ import { live as liveFeed } from "./feed.js";
 import { contracts, futuresPage } from "./futures.js";
 import { words as guardWords } from "./guard.js";
 import { sharedVaults } from "./sharedvaults.js";
+import { inheritance } from "./heirs.js";
 import { dollarBridge } from "./bridge.js";
 import { checkPage } from "./checkpage.js";
 import { proofsPage } from "./proofspage.js";
@@ -533,8 +534,9 @@ const commandOnly = (req) => new Promise((_, reject) => {
 const asks = requests({ api, cfg: () => S.cfg });
 
 // act runs one owner-wallet action and resolves when the wallet (or the sandbox) has sent it.
-async function act(action, params, title, explain) {
-  if (live() && params.index !== undefined && S.box) asks.sameAccount(S.box.x, params.index);
+// An heir's steps are for an account that is not the one in use (other).
+async function act(action, params, title, explain, { other = false } = {}) {
+  if (live() && !other && params.index !== undefined && S.box) asks.sameAccount(S.box.x, params.index);
   if (own.on()) return own.act(action, params);
   if (!live()) {
     const nums = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, typeof v === "string" && /^\d+$/.test(v) ? Number(v) : v]));
@@ -576,7 +578,7 @@ async function refreshAccount() {
   try {
     const [account] = await Promise.all([api(`api/account?x=${x}&y=${S.box.y}`), own.refresh()]);
     // Somebody else may have registered this wallet's trading key first. Such an account is not the customer's.
-    next = own.owns(S.box) && account.found && !own.mine(account) ? { found: false, taken: true, x } : { ...account, x };
+    next = own.owns(S.box) && account.found && !own.mine(account) ? { found: false, taken: true, x, heir: account.heir } : { ...account, x };
     next.wallet ||= own.holds();
   } catch (e) {
     // Nothing was learned about the account: keep what this page last knew of it.
@@ -623,7 +625,7 @@ function redraw(id, card) {
 }
 
 // refreshMarket reads the book of the page that shows one.
-const refreshMarket = () => (S.route === "check" ? check.refresh() : S.route === "proofs" ? proofs.refresh() : S.route === "accounts" ? accounts.refresh() : S.route === "vaults" ? Promise.all([vaults.refresh(), record.refreshRounds()]) : S.route === "record" ? record.refresh() : S.route === "trade" || S.route === "convert" || S.route === "whatif" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : S.route === "rewards" ? rewards.refresh() : S.route === "quality" ? quality.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : bridge.refresh()]) : null);
+const refreshMarket = () => (S.route === "heir" ? heirs.refresh() : S.route === "check" ? check.refresh() : S.route === "proofs" ? proofs.refresh() : S.route === "accounts" ? accounts.refresh() : S.route === "vaults" ? Promise.all([vaults.refresh(), record.refreshRounds()]) : S.route === "record" ? record.refresh() : S.route === "trade" || S.route === "convert" || S.route === "whatif" ? refreshBook() : S.route === "futures" ? futures.refresh() : S.route === "fees" ? referrals.refresh() : S.route === "rewards" ? rewards.refresh() : S.route === "quality" ? quality.refresh() : showsMoves() ? Promise.all([refreshBook(), refreshMoves(), S.route === "wallet" ? wallet.refreshGains() : bridge.refresh()]) : null);
 
 // refreshMoves reads the account's deposits and withdrawals, for the pages that list them.
 const showsMoves = () => S.route === "wallet" || S.route === "funds";
@@ -735,9 +737,10 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
-    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), money.refresh(), showsMoves() || S.route === "fees" || S.route === "rewards" || S.route === "quality" || S.route === "accounts" || S.route === "vaults" || S.route === "record" || S.route === "check" || S.route === "proofs" || S.route === "convert" || S.route === "whatif" ? refreshMarket() : null]);
+    await Promise.all([refreshAccount(), S.route === "trade" ? Promise.all([refreshBook(), spotChart.refresh()]) : null, futures.refresh(), refreshStatus(), refreshPnl(), info.refresh(), money.refresh(), showsMoves() || S.route === "fees" || S.route === "rewards" || S.route === "quality" || S.route === "accounts" || S.route === "vaults" || S.route === "heir" || S.route === "record" || S.route === "check" || S.route === "proofs" || S.route === "convert" || S.route === "whatif" ? refreshMarket() : null]);
     await refreshElsewhere();
     await refreshNotices();
+    await heirs.watch();
     await refreshVoided();
     await run.step().catch(() => {}); // a browser that keeps nothing
     await refreshWaiting();
@@ -784,6 +787,7 @@ function renderWarning() {
       "The risk council has stopped trading and payouts for safety. You can still cancel orders and ask for your exit. The clocks of exit requests stand still meanwhile."))] : []));
   }
   renderGuard();
+  heirs.alert($("heirAlert"));
   auto.notice($("autoAlert"), !!S.key);
   if (text === warned.text) return;
   warned.text = text;
@@ -923,13 +927,15 @@ function infoCard(t, p) { return h("div", { class: "card" }, h("h3", {}, t), h("
 async function register() {
   try {
     if (S.account?.taken) {
+      const gone = S.account.heir?.inherited;
       await own.again();
-      toast("Somebody else had registered your trading key, so you have a new one. Register it now.");
+      toast(gone ? "Your old account has gone to your heir, so you have a new trading key. Register it now." : "Somebody else had registered your trading key, so you have a new one. Register it now.");
       return;
     }
     await unlockKey();
     const ok = own.on() || await ask("Register your trading key?", [ // the page's own wallet shows its own question
-      h("p", {}, "Your wallet will ask the exchange to open an account for this trading key. Your wallet becomes the account's owner: every withdrawal and exit is paid to it, and that cannot be changed."),
+      h("p", {}, S.cfg.heirs ? "Your wallet will ask the exchange to open an account for this trading key. Your wallet becomes the account's owner: every withdrawal and exit is paid to it. Only an heir that you name yourself can ever take its place."
+        : "Your wallet will ask the exchange to open an account for this trading key. Your wallet becomes the account's owner: every withdrawal and exit is paid to it, and that cannot be changed."),
       h("dl", { class: "kv" }, h("dt", {}, "Trading key"), h("dd", { class: "mono" }, fmt.shortHex(S.box.x, 8)))], { confirm: "Register" });
     if (!ok) return;
     const out = await act("register", { x: S.box.x, y: S.box.y }, "Register your trading key", "");
@@ -1752,6 +1758,7 @@ views.safety = () => {
         h("p", { class: "hint" }, "The exchange also watches for you: it takes no order far worse than the market price, and stops an account that loses a large part of its value in one day at bad prices until your wallet confirms."),
         S.status?.locks && !S.status.locks.on ? h("p", { class: "hint" }, "The council has switched new self-locks off; unlocks still work.") : null)),
     phrase.card(),
+    heirs.card(),
     a?.round !== undefined ? null : h("div", { class: "card mt" }, h("h2", {}, "Request your exit"),
       a?.exitAt ? h("div", { class: "note warn" }, h("div", {}, `You asked for your exit on ${fmt.when(a.exitAt)}. If no batch pays it by ${fmt.when(a.freezeAt)}, anyone may freeze the exchange and you can leave with the escape tool.`)) :
         h("p", { class: "muted" }, "Asks for your whole balance to be paid to your wallet. Use this if the operators will not process your withdrawals. If your wallet's request is not carried, the escape tool sends it on the open path that no operator can filter."),
@@ -1791,6 +1798,10 @@ const own = passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, live, a
     location.hash = "#/start";
     draw();
   } });
+
+const heirs = inheritance({ h, S, api, act, ask, modal, toast, draw, live, accounts, switchTo: useAccount, own, say: language.say, refreshAccount, tell: alerts.tell,
+  amounts: (p, more) => [Number(p.base) ? `${S.veil(zcd(p.base))} ZCD` : null, Number(p.quote) ? `${S.veil(tusd(p.quote))} tUSD` : null, ...(more || []).map((c) => S.veil(coinText(c.market, c.lots)))].filter(Boolean) });
+views.heir = heirs.view;
 
 const bridge = dollarBridge({ h, S, api, act, ask, waiting, toast, draw, coins, live, refreshAccount, ownWallet: () => own.on() });
 
@@ -1951,7 +1962,7 @@ views.status = () => {
 
 // ---------------------------------------------------------------- the foot of the page and what it leads to
 
-const has = (route) => Boolean(views[route]) && ((route !== "futures" && route !== "whatif") || S.cfg.futures.length > 0) && (route !== "vaults" || Boolean(S.cfg.vaults)) && (route !== "record" || Boolean(S.cfg.record)) && (route !== "proofs" || Boolean(S.cfg.proofs)) && (route !== "phone" || phone.offered());
+const has = (route) => Boolean(views[route]) && ((route !== "futures" && route !== "whatif") || S.cfg.futures.length > 0) && (route !== "vaults" || Boolean(S.cfg.vaults)) && (route !== "heir" || Boolean(S.cfg.heirs)) && (route !== "record" || Boolean(S.cfg.record)) && (route !== "proofs" || Boolean(S.cfg.proofs)) && (route !== "phone" || phone.offered());
 Object.assign(views, infoPages({ h, has, days: () => fmt.ago(S.cfg.exitDelay) }));
 
 // ---------------------------------------------------------------- router
@@ -1971,7 +1982,7 @@ function draw(soft = false) {
   if (spotPanels.held() || futures.held()) return; // a panel in the reader's hand stays there: the next tick draws the page
   const view = $("view");
   const [r, part] = (location.hash.replace(/^#\/?/, "") || "start").split(/[?/]/);
-  S.route = views[r] && (r !== "record" || S.cfg?.record) ? r : "start";
+  S.route = views[r] && (r !== "record" || S.cfg?.record) && (r !== "heir" || S.cfg?.heirs) ? r : "start";
   if (soft && (S.route === "escape" || views[S.route].still)) return; // a text that does not change
   if (soft && views[S.route].again?.()) return; // it brings itself up to date where it stands
   const y = window.scrollY;

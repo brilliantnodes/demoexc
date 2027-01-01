@@ -9,7 +9,6 @@ import { quotesOf } from "./margin.js";
 const RATE = 10000n;
 const SMALL = 10_000_000_000n; // a position worth this much or less (10,000 tUSD) is closed whole
 const PART = 4n; // of a larger one the exchange closes a quarter at a time
-const SLOTS = 2; // and it changes this many positions of an account at a time
 const WAY = 1n << 20n; // steps from the prices now to those of the scenario
 const abs = (x) => (x < 0n ? -x : x);
 const up = (a, b) => (a + b - 1n) / b;
@@ -72,7 +71,7 @@ export function run(acct, quotes, to, { sudden = false, stops = [], fee = 0n, de
     for (const p of open) {
       const { pen } = quotes.get(p.market), P = mark(p.market, t), size = abs(p.pos);
       const qty = deep || size * P <= SMALL ? size : size / PART;
-      if (!qty || n === SLOTS) continue;
+      if (!qty) continue;
       n++;
       close(p, qty, worst(p.market, p.pos > 0n, t), "margin", (qty * P * pen) / RATE, t);
     }

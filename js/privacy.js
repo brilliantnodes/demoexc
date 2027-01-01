@@ -10,6 +10,7 @@ export const KINDS = [
   { id: "phrase", key: true, names: ["zycord.secretPhrase"], label: "Your anti-phishing phrase", what: "It shows you that this is the real page. After deleting it, you choose a new one." },
   { id: "orders", names: ["zycord.orders.", "zycord.program."], label: "Your orders and their receipts", what: "Orders that still wait stay in the book, and show again once your trading key is unlocked." },
   { id: "moves", names: ["zycord.withdrawals.", "zycord.between."], label: "Withdrawals and transfers on their way", what: "They are paid all the same. This page then cannot show how far they are." },
+  { id: "heir", names: ["zycord.heirs."], label: "Your heir's address", what: "The exchange's contract keeps only a short form of it. Without this note, the page shows that one." },
   { id: "alerts", names: ["zycord.pricealerts.", "zycord.phonealerts"], label: "Price alerts", what: "Alerts that you set, and whether this device gets messages." },
   { id: "drawings", names: ["zycord.drawings."], label: "Lines you drew in charts", what: "" },
   { id: "referral", names: ["zycord.referral."], label: "The invitation you came with", what: "The code in the link that you opened." },

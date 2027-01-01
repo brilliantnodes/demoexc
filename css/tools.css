@@ -22,3 +22,10 @@
 #calcSum .big { font-size: 17px; font-weight: 700; }
 #calcSum:empty { display: none; }
 @media (max-width: 560px) { .calc-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* The letter for an heir (heirs.js) */
+.letter { max-height: min(50vh, 460px); overflow: auto; background: var(--sunk); border-radius: 12px; padding: 4px 16px; font-size: 14px; }
+.letter p { margin: 12px 0; overflow-wrap: anywhere; }
+#heirAlert .btn { margin-top: 4px; }
+#heirCard, #heirCard + .card { margin-top: 18px; }
+#heirAlert p, #heirCard .note p { margin: 0 0 8px; }

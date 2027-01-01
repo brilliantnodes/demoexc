@@ -7,7 +7,7 @@ import { trade, units } from "./report.js";
 import { count, head, num, time, utc } from "./xlsx.js";
 
 export const FORMAT = "zycord-account-records/1";
-export const MOST = 10_000; // batches in one file, about 50 MB
+export const MOST = 5_000; // batches in one file, about 75 MB
 
 // Problem is something the reader can be told as it is.
 class Problem extends Error { told = true; }

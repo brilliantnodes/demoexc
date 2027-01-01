@@ -34,7 +34,7 @@ export function infoPages({ h, has, days }) {
     card("Your account",
       qa("Do I have to say who I am?", "No. Any wallet that is not blocked can open an account. The council can require approval later. Whoever is inside by then can still trade and withdraw."),
       qa("I forgot my passcode. What now?", "Nobody can bring it back, and a backup needs it too. Your money is not lost: your wallet can ask for your exit, and everything is paid to that wallet."),
-      qa("I lost my wallet. Can you help?", "No. The account only pays that one wallet, and nobody can change this. Write down your wallet's words and keep them safe."),
+      qa("I lost my wallet. Can you help?", has("heir") ? "No. The account only pays that one wallet, and nobody at the exchange can change this. Only an heir that you named before can still take the account over. Write down your wallet's words and keep them safe." : "No. The account only pays that one wallet, and nobody can change this. Write down your wallet's words and keep them safe."),
       qa("Can others see my balance?", "Yes. The data of every account is public on the chain, so that anybody can check the exchange. Your name is not in it, but whoever knows your wallet may find your account.")),
     card("Money and trading",
       qa("Where is my withdrawal?", "It is paid when its batch settles. A large one that goes over the daily limit is paid on the second day after. You see where it stands under ", to("wallet", "Wallet"), "."),

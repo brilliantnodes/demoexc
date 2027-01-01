@@ -11,7 +11,7 @@ import { LOSS, stopsOf } from "./stops.js";
 import { left } from "./ticket.js";
 import { curve, forced, joined, moved, reckon, rescue, riskOf } from "./whatif.js";
 
-const RATE = 10000n, ALL = "", MOST = 80, ROOM = 4; // moves go to 80% either way; an account holds four things at a time
+const RATE = 10000n, ALL = "", MOST = 80, ROOM = 8; // moves go to 80% either way; an account holds eight things at a time
 const SHOWN = 6; // so many prices to move before "Show all markets"
 const START = -20; // the scenario the page opens with
 const PRESETS = [-50, -20, -10, 10, 20, 50];
@@ -352,7 +352,7 @@ export function whatIfPage({ h, S, tusd, currency, modal, futures, orders, rows,
       const held = sum(shared.positions, (p) => abs(p.pos) * w.quotes.get(p.market).mark * w.quotes.get(p.market).im);
       if (T.isolated ? put > shared.equity || (shared.equity - put) * RATE < held : !fits(shared, w.quotes, { ...base, qty })) { err.textContent = "You do not have enough free tUSD for that."; return; }
       if (T.isolated && !pocket && w.accts.length >= FAMILY) { err.textContent = "You have seven isolated positions and orders, which is the most. Close one first, or use shared margin."; return; }
-      if (!T.isolated && !shared.positions.some((p) => p.market === T.m.id) && shared.positions.length + w.coins.filter((c) => c.asset > 1).length >= ROOM) { err.textContent = "Your account has room for four things at a time, coins and futures positions on shared margin counted together."; return; }
+      if (!T.isolated && !shared.positions.some((p) => p.market === T.m.id) && shared.positions.length + w.coins.filter((c) => c.asset > 1).length >= ROOM) { err.textContent = "Your account has room for eight things at a time, coins and futures positions on shared margin counted together."; return; }
       const then = after(acct, w.quotes, { ...base, qty }), near = closingPrice(then, w.quotes, T.m.id), line = (k, v) => kv.append(h("dt", {}, k), h("dd", {}, v));
       line("Position", `${u.amt(qty)} ${u.sym}`);
       line("Worth", `${tusd(((qty * q.mark) / 10000n) * 10000n)} tUSD`);

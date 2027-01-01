@@ -15,7 +15,7 @@ export const KNOWN = [
   [/^withdraw \d+: short /, "your account did not have enough money for it"],
   [/^(account \d+|its account) is locked: it may only reduce positions$/, "your account is locked, so it can only make positions smaller"],
   [/^(account \d+|its account) is locked: it may not trade coins$/, "your account is locked, so it cannot buy or sell coins"],
-  [/no free position slot for (market|coin) \d+/, "your account has room for four things at a time, coins and futures positions counted together. Close a position or take a coin out first, or use isolated margin"],
+  [/no free position slot for (market|coin) \d+/, "your account has room for eight things at a time, coins and futures positions counted together. Close a position or take a coin out first, or use isolated margin"],
   [/^market \d+ has no price that a trigger could wait for$/, "there is no signed price for it to wait for right now"],
   [/^account \d+ can move (\d+) of its \d+ dollar units/, (m) => `only ${m[1] / 1e6} tUSD can be moved right now, because the rest is needed as margin`],
   [/^the move is too small: the least is (\d+)/, (m) => `it is too small: move at least ${m[1] / 1e6} tUSD, or all there is`],

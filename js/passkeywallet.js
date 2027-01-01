@@ -118,13 +118,18 @@ export function got(out) {
 
 // SAYS has a title and a sentence for every step the wallet knows; amounts, accounts and addresses are lines below them.
 export const SAYS = {
-  register: ["Open your account", "The exchange opens an account for this trading key. This wallet becomes its owner for good."],
+  register: ["Open your account", "The exchange opens an account for this trading key. This wallet becomes its owner."],
   deposit: ["Deposit ZCD", "The coins go from this wallet into your account at the exchange."],
   "deposit-token": ["Deposit dollars", "The dollars go from this wallet into your account at the exchange."],
   approve: ["Allow deposits of dollars", "The exchange's contract may then take the dollars of the deposits that you make."],
   lock: ["Lock your account", "Trading stops. Withdrawals and exits to this wallet still work."],
   unlock: ["Ask to unlock your account", "Trading is possible again after 7 days."],
   exit: ["Request your exit", "The exchange closes your positions and pays everything to this wallet."],
+  heir: ["Name your heir", "Compare the whole address. This wallet can take the account over if you do not answer it in time."],
+  "heir-remove": ["Remove your heir", "Nobody can take the account over then."],
+  alive: ["Say that you are here", "The request of your heir ends, and the account stays yours."],
+  "heir-ask": ["Ask for the account", "The owner gets the time to answer that they laid down. If they do not, you can take the account over."],
+  "heir-take": ["Take the account over", "It belongs to this wallet from now on, with everything in it."],
   "approve-coin": ["Allow deposits of this coin", "The exchange's contract may then take the coins of the deposits that you make."],
   "deposit-coin": ["Deposit coins", "The coins go from this wallet into your account at the exchange."],
   "send-coin": ["Send coins", "Compare the whole address. Nobody can bring back coins that went to a wrong one."],
@@ -155,7 +160,8 @@ export function lines(name, a, money) {
   if (name === "round-claim") out.push(["Coin", String(a.amount) === "1" ? "ZCD" : "tUSD"]);
   if (a.index !== undefined) out.push(["Account", `#${a.index}`]);
   if (a.x) out.push(["Trading key", fmt.shortHex(a.x, 8)]);
-  if (a.to) out.push(["To", a.to, true]);
+  if (a.to) out.push([name === "heir" ? "Your heir's wallet" : "To", a.to, true]);
+  if (a.days) out.push(["Time to answer", days(a.days)]);
   if (a.payDays) out.push(["Paying in ends after", days(a.payDays)], ["The round trades for", days(a.length)]);
   if (a.at) out.push(["Shared vault", fmt.shortHex(a.at, 8)]);
   return out;
@@ -563,5 +569,6 @@ export function passkeyWallet({ h, S, api, ask, modal, waiting, toast, draw, liv
   // prepare fetches the program ahead of the first press of a button: a browser may refuse a passkey long after it.
   const prepare = () => { if (on()) program().catch(() => {}); };
 
-  return { on, start, again, prepare, openKey, generate, mark, act, refresh, holds, card, owns: (box) => on() && box?.wallet === rec().address, mine };
+  // address is the wallet's whole address, and name the short one by which contracts know it ("" without a wallet).
+  return { address: () => (on() ? rec().address : ""), name: () => (on() ? rec().name : ""), on, start, again, prepare, openKey, generate, mark, act, refresh, holds, card, owns: (box) => on() && box?.wallet === rec().address, mine };
 }
