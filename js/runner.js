@@ -23,7 +23,7 @@ const sum = (fills) => (fills || []).reduce((t, f) => t + f.qty, 0);
 const cost = (fills) => (fills || []).reduce((t, f) => t + f.qty * f.price, 0);
 
 // SOON are refusals that pass: the next step tries again.
-const SOON = [/batches wait to be settled/, /^no batch is open/, /^too many orders/, /^order number \d+ is used up/, /^nonce \d+, /, /^it is post-only and would trade at once$/,
+const SOON = [/batches wait to be settled/, /^no batch (is|was) open/, /^too many orders/, /^order number \d+ is used up/, /^nonce \d+, /, /^it is post-only and would trade at once$/,
   /^account \d+ can close \d+ contracts/]; // the position has just become smaller: the next step goes by what is left
 const USED = /^order number \d+ is used up/;
 

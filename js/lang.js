@@ -12,7 +12,7 @@
 const TRANSLATED = [["es", "Español"], ["zh", "中文"], ["ru", "Русский"], ["fr", "Français"], ["de", "Deutsch"], ["pt", "Português (Brasil)"], ["tr", "Türkçe"], ["uk", "Українська"], ["ja", "日本語"], ["ko", "한국어"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt"], ["hi", "हिन्दी"], ["th", "ไทย"], ["ha", "Hausa"]];
 export const LANGUAGES = [["en", "English"], ...TRANSLATED];
 
-const MARKS = ["title", "aria-label", "placeholder"];
+const MARKS = ["title", "aria-label", "placeholder", "label"];
 const LEAVE = "script, style, svg style, [translate=no]";
 const MONTHS = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec";
 const DATE = new RegExp(`^(\\d{1,2}) (${MONTHS})( \\d{4})?(?=(,? \\d{1,2}:\\d\\d(:\\d\\d)?( UTC)?)?$)`);

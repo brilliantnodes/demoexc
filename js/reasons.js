@@ -46,7 +46,7 @@ export const KNOWN = [
   [/^at the price \d+ account \d+ would lose more than (\S+)% of its value in a day/, (m) => `at the prices in the book your account would lose more than ${m[1]}% of its value in a day. The exchange stops that as a protection against stolen trading keys. Try a smaller amount or a better price`],
   [/^account \d+ is stopped: it lost (\S+)% in a day/, (m) => `trading is stopped on your account, which lost ${m[1]}% of its value in a day at bad prices. The notice on this page says how to go on`],
   [/^the account is stopped$/, "your account was stopped after trades at bad prices, and its waiting orders were taken out of the book"],
-  [/^no batch is open \(/, "the exchange is getting its next prices; try again in a moment"],
+  [/^no batch (is open|was open when its wait was over) \(/, "the exchange is getting its next prices; try again in a moment"],
 ];
 
 // `o` is the order it is about, if there is one: its side says which coin was missing. `sym` is the coin it is in.

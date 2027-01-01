@@ -7,7 +7,7 @@ import * as signer from "./signer.js";
 import { ZcdWallet, SandboxWallet, sleep } from "./wallet.js";
 import { render as renderMarkdown } from "./markdown.js";
 import { applyReceipts } from "./receipts.js";
-import { applyStates, describe, waiting as waitingOrders } from "./orders.js";
+import { applyStates, describe, orderNumbers, waiting as waitingOrders } from "./orders.js";
 import { advanced as advancedOrders } from "./advanced.js";
 import { automatic as automaticTrading } from "./automatic.js";
 import { GRID, REGULAR, hurry } from "./autoplan.js";
@@ -61,6 +61,7 @@ import { marketInfo } from "./markets.js";
 import { mid } from "./holdings.js";
 import { walletPage } from "./walletpage.js";
 import { whatIfPage } from "./whatifpage.js";
+import { studyPage } from "./studypage.js";
 import { referralsPart } from "./referrals.js";
 import { recordPage } from "./record.js";
 import { rewardsPage } from "./rewards.js";
@@ -1078,13 +1079,14 @@ const clock = () => Math.max(Date.now() / 1000, S.status?.batchTime || 0);
 // signOrders signs orders: for each what the operator gets (body) and what this browser keeps of it (kept). `by` is the
 // advanced order it belongs to (runner.js).
 // The orders of one list are all of the account itself or all of the same isolated position (pocket).
+const numbers = orderNumbers((acct, n) => api(`api/op/v1/nonce/${acct}${n > 1 ? `?ids=${n}` : ""}`));
 async function signOrders(list) {
   const key = await unlockKey();
   const acct = S.account.index + (list[0].pocket || 0);
-  const { id, ids, epoch } = await api(`api/op/v1/nonce/${acct}${list.length > 1 ? `?ids=${list.length}` : ""}`);
-  if (list.length > 1 && !(ids?.length >= list.length)) throw new Error(`Your account has room for ${ids?.length || 0} more orders right now. Cancel some first.`);
+  const { ids, epoch } = await numbers.take(acct, list.length);
+  if (ids.length < list.length) throw new Error(`Your account has room for ${ids.length} more orders right now. Cancel some first.`);
   const out = [];
-  for (const [i, x] of list.entries()) out.push(await signOrder(key, acct, x, list.length > 1 ? ids[i] : id, epoch));
+  for (const [i, x] of list.entries()) out.push(await signOrder(key, acct, x, ids[i], epoch));
   return out;
 }
 async function signOrder(key, acct, x, id, epoch) {
@@ -1107,6 +1109,7 @@ function saw(number) {
 // keepReceipts puts sent orders into this browser's list. refreshElsewhere may have listed them in the meantime.
 // They belong to the account that signed them, also if another one is open by now.
 function keepReceipts(signed, rcs) {
+  numbers.answered(signed[0].body.acct, signed.map(({ body }) => body.id));
   const acct = mainOf(signed[0].body.acct);
   saveOrders([...loadOrders(acct).filter((x) => !(x.elsewhere && rcs.some((rc) => rc.ok && x.seq === rc.seq))), ...signed.map(({ kept }, i) => ({ ...rcs[i], ...kept, at: Date.now() }))], acct);
 }
@@ -1602,6 +1605,7 @@ const info = marketInfo({ h, S, api, modal, toast, tusd, futures, prefs, alerts,
 const wallet = walletPage({ h, S, assets, worthOf, tusd, needAccount, currency: money, money: () => futures.money(), orders: () => loadOrders(), rates, sent: () => loadWithdrawals(), draw, api, toast, futures, alerts, ownCard: () => own.card() });
 views.wallet = wallet.view;
 views.whatif = whatIfPage({ h, S, tusd, currency: money, modal, futures, orders: () => loadOrders(), rows: () => wallet.rows(), spot: SPOT, worthOf }).view;
+views.study = studyPage({ h, S, api, modal, unitOf: (market) => unit(named(S.cfg, market)), markets: () => [[0, "ZCD"], ...(S.cfg.coins || []).map((m) => [m.id, m.symbol])] }).view;
 views.phone = phone.view;
 
 // sendWithdrawal signs a withdrawal of `v` units of one asset, sends it and keeps it. A coin's are lots.

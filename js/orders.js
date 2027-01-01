@@ -11,6 +11,28 @@ const BY_OWNER = "cancelled by its owner";
 const WITH_ORDER = "the order it was for is gone"; // a stop whose order never opened a position
 const EXPECTED = [BY_OWNER, WITH_ORDER]; // the trader took that one back, so this is no news
 
+// orderNumbers gives orders their numbers. An order that would trade as it comes waits half a second at the exchange, which
+// tells nobody of it (specs/operator-v0.22.md) and still counts its number as free. So this page remembers which numbers are
+// on their way, until their answer is there. ask(acct, n) is the exchange's answer for n numbers.
+const PLACES = 256, NO_ANSWER = 10_000;
+export function orderNumbers(ask, now = Date.now) {
+  const away = new Map(); // "account/number" -> since when
+  const key = (acct, id) => `${acct}/${id}`;
+  return {
+    async take(acct, n) {
+      for (let tries = 1; ; tries++) {
+        for (const [k, at] of away) if (now() - at > NO_ANSWER) away.delete(k);
+        const before = away.size, { id, ids, epoch } = await ask(acct, Math.min(n + before, PLACES));
+        const free = (ids || [id]).filter((x) => !away.has(key(acct, x))).slice(0, n);
+        if (free.length < n && away.size > before && tries < 5) continue; // another order took some while this one asked
+        for (const x of free) away.set(key(acct, x), now());
+        return { ids: free, epoch };
+      }
+    },
+    answered(acct, ids) { for (const x of ids) away.delete(key(acct, x)); },
+  };
+}
+
 // waiting lists the orders to ask about: accepted, rested, and not yet settled for good. Numbers
 // from before an operator started counting afresh are left out, as in receipts.js.
 export function waiting(orders) {

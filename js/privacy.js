@@ -15,6 +15,7 @@ export const KINDS = [
   { id: "drawings", names: ["zycord.drawings."], label: "Lines you drew in charts", what: "" },
   { id: "referral", names: ["zycord.referral."], label: "The invitation you came with", what: "The code in the link that you opened." },
   { id: "proofs", names: ["zycord.proofs."], label: "Your proofs without a name", what: "What they say, so that your next proof does not give you away together with them." },
+  { id: "study", names: ["zycord.study"], label: "Your rules on the page Study", what: "The rules, and the prices and the money that you test them with. A price file that you open there is not kept." },
   { id: "settings", names: ["zycord.settings"], label: "Your settings", what: "Also your favourite markets and how you arranged the pages." },
   { id: "other", names: ["zycord."], label: "Other notes of this page", what: "" },
 ];
